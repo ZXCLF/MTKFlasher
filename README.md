@@ -137,6 +137,28 @@ pyinstaller MTKFlasher.spec --noconfirm --clean 		# pip
 > [!NOTE]
 > **`data/` 不会被打进包里**，打包只包含只读资源（DA/Auth、payloads、helper 工具等，落在 `_internal/`）；可写的 `data/`（存备份、日志）由程序在**首次运行时自动创建在 exe 旁边**，属于用户数据，删掉也会在下次使用时重建。
 
+## 测试
+
+项目自带一套离线单测，覆盖刷机流程里出错代价最高的纯逻辑（绝对地址计算、GPT 生成与解析、输出解析器、刷写计划、备份校验、sparse 展开），全部不碰设备、不碰 GUI，秒级跑完。
+
+```bash
+uv sync --group dev        # 装 pytest（dev 依赖组）
+uv run pytest              # 跑全部测试
+```
+
+测试分三档，按"出错代价"排序：
+
+| 档位 | 覆盖模块 | 重点 |
+|---|---|---|
+| 变砖风险 | `rawaddr`、`gpt`、`backup` | 绝对地址校验、GPT 生成与 round-trip、备份 SHA256/容量/GUID 校验、危险分区分类 |
+| 核心逻辑 | `session`、`flash_plan` | mtkclient 输出解析、刷写计划与 preflight 拒绝路径 |
+| 数据处理 | `sparse` | sparse 判定与四种 chunk 展开、错误分支 |
+
+测试用真实数据驱动：解析器跑的是实机 mtkclient 日志，刷写计划跑的是一份真实 ColorOS 深刷包，备份校验跑的是真机 `misc.bin`。
+
+> [!NOTE]
+> 部分集成测试依赖一份真实固件包，通过环境变量 `MTKFLASHER_PKG` 指向包含 scatter 与镜像的目录；未设置时这些用例自动跳过，其余测试不受影响。
+
 ## 使用
 
 ```bash

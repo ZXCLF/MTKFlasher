@@ -34,7 +34,10 @@ dependencies = [
 # 打包成 exe 才需要的工具，运行时用不到。装法：uv sync --group dev
 # （用 pip 的话：pip install pyinstaller）
 [dependency-groups]
-dev = ["pyinstaller>=6.0"]
+dev = ["pyinstaller>=6.0", "pytest>=8.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.uv]
 package = false
