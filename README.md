@@ -139,7 +139,7 @@ pyinstaller MTKFlasher.spec --noconfirm --clean 		# pip
 
 ## 测试
 
-项目自带一套离线单测，覆盖刷机流程里出错代价最高的纯逻辑（绝对地址计算、GPT 生成与解析、输出解析器、刷写计划、备份校验、sparse 展开），全部不碰设备、不碰 GUI，秒级跑完。
+项目自带一套离线单测，覆盖刷机流程里出错代价最高的纯逻辑（绝对地址计算、GPT 生成与解析、输出解析器、刷写计划、备份校验、sparse 展开、DA/Auth 自动探测与运行时路径），全部不碰设备、不碰 GUI，秒级跑完。
 
 ```bash
 uv sync --group dev        # 装 pytest（dev 依赖组）
@@ -152,7 +152,8 @@ uv run pytest              # 跑全部测试
 |---|---|---|
 | 变砖风险 | `rawaddr`、`gpt`、`backup` | 绝对地址校验、GPT 生成与 round-trip、备份 SHA256/容量/GUID 校验、危险分区分类 |
 | 核心逻辑 | `session`、`flash_plan` | mtkclient 输出解析、刷写计划与 preflight 拒绝路径 |
-| 数据处理 | `sparse` | sparse 判定与四种 chunk 展开、错误分支 |
+| 数据处理 | `sparse`、`scatter` | sparse 判定与四种 chunk 展开、错误分支 |
+| 环境/配置 | `config` | DA/Auth 自动探测、`data/` 路径（源码 vs 冻结）、`ensure_dirs` |
 
 测试用真实数据驱动：解析器跑的是实机 mtkclient 日志，刷写计划跑的是一份真实 ColorOS 深刷包，备份校验跑的是真机 `misc.bin`。
 
