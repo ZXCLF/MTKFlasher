@@ -136,6 +136,8 @@ pyinstaller MTKFlasher.spec --noconfirm --clean 		# pip
 
 > [!NOTE]
 > **`data/` 不会被打进包里**，打包只包含只读资源（DA/Auth、payloads、helper 工具等，落在 `_internal/`）；可写的 `data/`（存备份、日志）由程序在**首次运行时自动创建在 exe 旁边**，属于用户数据，删掉也会在下次使用时重建。
+>
+> 此打包方式已在 **Windows 10/11 真机**验证：exe 正常启动、UAC 自动申请管理员权限、libusb 驱动路径、`data/` 落在 exe 旁均确认可用。
 
 ## 测试
 
