@@ -38,6 +38,8 @@ dev = ["pyinstaller>=6.0", "pytest>=8.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# 让 pytest 能导入项目根目录下的顶层包（ui / mtk_gpt）
+pythonpath = ["."]
 
 [tool.uv]
 package = false
