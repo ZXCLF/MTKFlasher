@@ -524,12 +524,19 @@ class BackupPage(QWidget):
                 blen = os.path.getsize(bak_backup)
                 backup_off = (total_sec - (blen + ss - 1) // ss) * ss
                 if backup_off > 0:
+                    # 第三个元素 True = best_effort：序列引擎（main._on_seq_step_done）
+                    # 只在 len(step)>2 时把该步当"尽力而为"，失败仅记录、不中止后续
+                    # 分区恢复。SGPT 是盘尾冗余副本，部分 UFS 盘尾落在 DA 可寻址范围
+                    # 之外、wo 必然报 "base address is larger than partition max size"，
+                    # 若不标 best_effort 会硬中止整个恢复，把设备留在"GPT 已写、分区
+                    # 未刷"的中间态。primary 才是启动关键，backup 失败不应中断。
                     gpt_steps.append(
                         (["wo", hex(backup_off), hex(blen), bak_backup],
-                         "恢复 SGPT（备份 GPT，盘尾）"))
+                         "恢复 SGPT（备份 GPT，盘尾）", True))
                     self.main.append_log(
                         "[恢复] 将写回 SGPT（备份 GPT）到盘尾偏移 0x%x；"
-                        "部分 UFS 盘尾越界会失败，失败不影响启动\n" % backup_off)
+                        "部分 UFS 盘尾越界会失败，失败不影响启动、不中断恢复\n"
+                        % backup_off)
 
         if not self._confirm_restore(m, names + [i.name for i in pre]):
             self.lbl_restore.setText("已取消恢复")
