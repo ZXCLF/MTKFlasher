@@ -769,7 +769,13 @@ class MainWindow(FluentWindow):
         """
         srv = getattr(self, "_srv_session", None)
         if srv is not None and srv.isRunning():
-            return True
+            # 线程存活：只有子进程也活着才复用。子进程已死（超时/中止后 run() 已
+            # break、正在收尾）时，复用会让 submit() 的命令进 _cmdq 却无人消费、
+            # done 永不发出，busy 永久卡死（M2）。故等待线程真正结束（收尾窗口
+            # 毫秒级），再走下方"断开信号+重建"分支拿到一个全新会话。
+            if srv.proc is not None and srv.proc.poll() is None:
+                return True
+            srv.wait(300)   # 收尾窗口毫秒级，300ms 足够；超时也继续往下重建
         # 旧会话已停止（中止/异常结束）：断开信号并安排回收，避免重复连接与泄漏
         if srv is not None:
             try:
@@ -836,14 +842,23 @@ class MainWindow(FluentWindow):
         # 走持久 server 会话：握手一次，命令复用同一 DA（不再每步重新握手）。
         # base_args（auth/loader/preloader/serialport）在会话启动时固定；
         # 此处只提交命令本身。
+        #
+        # 顺序关键（M2）：先确认会话真的可用（_ensure_srv_session 内部已区分
+        # "线程+子进程都活着"与"正在收尾的死会话"），再置 busy。若先 busy=True
+        # 再发现会话建不起来，UI 会永久卡在"操作中"且不回滚。这里失败即返回、
+        # 不置 busy，保持界面可用。
+        if not self._ensure_srv_session(port_override):
+            self.append_log("[错误] 无法建立设备会话，命令未提交\n")
+            self.sm.state = AppState.IDLE
+            return
         self.busy = True
         self._aborting = False   # 新命令清除上次的中止标志
+        self._cur_kind = kind    # 记录当前操作类型，供 abort() 判断是否写/擦（M3-B）
         self.sm.state = AppState.WORKING
         self.lbl_op.setText(label)
         self._render_progress(0)
         self.append_log("[server] %s\n" % " ".join(args))
 
-        self._ensure_srv_session(port_override)
         self._active_parser = self._srv_session.session
         self._srv_cb = cb
         self._srv_session.submit(args, 14400)
