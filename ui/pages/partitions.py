@@ -557,12 +557,26 @@ class PartitionPage(QWidget):
             name_filter="镜像 (*.bin *.img);;All (*)")
         if not img or not os.path.exists(img):
             return
+        # 引导区容量硬校验：--parttype boot1/boot2 走裸写（从偏移 0 顺序写、不
+        # clamp 到引导区实际容量），镜像超过引导区大小会溢出覆盖相邻存储 => 硬砖。
+        # 引导区真实容量 4MB（实测，见 backup.PRELOADER_REGION_SIZE），与 scatter
+        # 标的 partition_size（常写 5MB）无关。超限直接拒绝，不给确认机会。
+        img_size = os.path.getsize(img)
+        if img_size > bk.PRELOADER_REGION_SIZE:
+            notify_error(self, "镜像超过引导区容量，已拒绝写入",
+                         "所选镜像 %s 为 %d 字节，超过引导区 %s 的容量（%d 字节）。\n"
+                         "裸写会溢出覆盖相邻存储导致硬砖，请确认镜像是本机 "
+                         "preloader（正常约 1–2MB）。"
+                         % (os.path.basename(img), img_size, boot,
+                            bk.PRELOADER_REGION_SIZE))
+            return
         if not self._confirm(
                 "危险：写入 preloader（%s）" % boot,
                 "将把 preloader 镜像写入当前激活槽 %s 对应的引导区 %s。\n\n"
-                "镜像：%s\n\n"
+                "镜像：%s（%d 字节）\n\n"
                 "preloader 是 BootROM 加载的第一级，刷错或写错槽会导致设备无法启动。\n"
-                "确定继续吗？" % (self._active_slot, boot, os.path.basename(img))):
+                "确定继续吗？" % (self._active_slot, boot, os.path.basename(img),
+                                img_size)):
             return
         # parttype=boot1/boot2 时 mtkclient 走裸写路径（从偏移 0 顺序写），
         # 不查 GPT，故分区名占位用 "preloader" 即可，起作用的是 --parttype。

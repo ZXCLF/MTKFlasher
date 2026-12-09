@@ -321,7 +321,7 @@ def build_plan(pkg_dir: str, storage: str = "ufs"):
 def preflight(items):
     """刷写前校验，返回 (errors, warnings)。
     errors 非空则拒绝刷写；warnings 仅提示。
-    镜像存在、镜像 ≤ 分区大小、sparse 已展开、重复分区。
+    镜像存在、镜像 ≤ 分区大小、sparse 已展开、重复分区、boot 区镜像 ≤ 引导区容量。
     """
     errors, warnings = [], []
     seen = set()
@@ -337,6 +337,17 @@ def preflight(items):
             continue
         if it.sparse:
             errors.append("%s 是 sparse 镜像且未展开，无法直接刷写" % it.name)
+        # boot 区（preloader）走 wo 0x0 裸写、不 clamp 到引导区容量，镜像超过
+        # 引导区实际大小会溢出覆盖相邻存储 => 硬砖。这是硬错误，直接拒绝刷写。
+        # 引导区真实容量取实测值（boot1/boot2 各 4MB），与 scatter 标的
+        # partition_size（常写 5MB）无关——后者不是硬件区真实容量。
+        if it.parttype:
+            img_size = os.path.getsize(it.image)
+            if img_size > bk.PRELOADER_REGION_SIZE:
+                errors.append(
+                    "%s 镜像（%d 字节）超过引导区容量（%d 字节），"
+                    "裸写会溢出覆盖相邻存储，已拒绝刷写"
+                    % (it.name, img_size, bk.PRELOADER_REGION_SIZE))
         # 镜像(展开后)大于分区：raw 镜像按实际字节数比；此处用镜像文件大小粗校
         if it.size and os.path.getsize(it.image) > it.size and not it.sparse:
             warnings.append("%s 镜像大于分区容量，请确认镜像正确" % it.name)

@@ -18,6 +18,44 @@ needs_pkg = pytest.mark.skipif(
     not os.path.isdir(PKG), reason="未设置 MTKFLASHER_PKG 或深刷包路径不存在")
 
 
+# ---------------- preflight：boot 区容量硬校验（H2 回归）----------------
+# boot 区（preloader）走 wo 0x0 / w --parttype boot1 裸写，引擎不 clamp 到引导区
+# 实际容量，镜像超过引导区大小会溢出覆盖相邻存储 => 硬砖。故 preflight 必须把它
+# 当硬错误（errors，拒绝刷写），而非 warnings。这两条不依赖真机包，可离线跑。
+
+def _boot_item(tmp_path, size, name="preloader_a", parttype="boot1"):
+    """构造一个已勾选的 boot 区 FlashItem，镜像为 size 字节的临时文件。"""
+    img = tmp_path / ("%s.bin" % name)
+    img.write_bytes(b"x" * size)
+    it = fp.FlashItem(name, str(img), 0x500000, False, parttype, "", set())
+    it.selected = True
+    return it
+
+
+def test_preflight_rejects_oversize_boot_image(tmp_path):
+    # 镜像 4MB+1 字节 > 引导区容量（backup.PRELOADER_REGION_SIZE）→ 硬错误拒绝
+    from ui import backup as bk
+    it = _boot_item(tmp_path, bk.PRELOADER_REGION_SIZE + 1)
+    errors, _warns = fp.preflight([it])
+    assert any("超过引导区容量" in e for e in errors), errors
+
+
+def test_preflight_allows_fitting_boot_image(tmp_path):
+    # 1MB 镜像在 4MB 引导区内 → 不报 boot 容量错误
+    it = _boot_item(tmp_path, 0x100000)
+    errors, _warns = fp.preflight([it])
+    assert not any("引导区" in e for e in errors), errors
+
+
+def test_preflight_boot_check_applies_to_both_slots(tmp_path):
+    # boot1 / boot2 两条槽都要校验（每个槽独立引导区，超限各自拒绝）
+    from ui import backup as bk
+    a = _boot_item(tmp_path, bk.PRELOADER_REGION_SIZE + 1, "preloader_a", "boot1")
+    b = _boot_item(tmp_path, bk.PRELOADER_REGION_SIZE + 1, "preloader_b", "boot2")
+    errors, _warns = fp.preflight([a, b])
+    assert sum("超过引导区容量" in e for e in errors) == 2
+
+
 @needs_pkg
 def test_find_scatter_locates_xml():
     path = fp.find_scatter(PKG)
