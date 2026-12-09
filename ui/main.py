@@ -800,8 +800,23 @@ class MainWindow(FluentWindow):
 
     def _on_srv_done(self, rc, text, timed_out):
         """server 会话单条命令完成：走与 on_done 相同的收尾逻辑。"""
-        # 中止导致的收尾（EOF 触发 _flush_current）不覆盖"已中止"状态
+        # 中止导致的收尾（EOF 触发 _flush_current）不覆盖"已中止"状态，也不复位
+        # busy（abort() 已自行复位）。但本次已解析到的分区表/设备元数据仍要回填
+        # （M3-A）：否则中止一次"读取分区表"后，即便设备已成功吐出 GPT，分区表页
+        # 仍停在旧数据、device_meta 仍为空。这里只做无副作用的回填，不改状态机。
         if self._aborting:
+            p = self._active_parser
+            if p is not None and p.partition_meta:
+                self.tab_part.load_session(p)
+                self.tab_backup.refresh()
+            if p is not None and p.sector_size:
+                self.device_meta = {
+                    "sector_size": p.sector_size,
+                    "total_sectors": p.total_sectors,
+                    "disk_size": p.disk_size,
+                }
+                if p.disk_size:
+                    self.tab_gpt.on_disk_detected(p.disk_size)
             return
         self.busy = False
         self._after_command(rc, timed_out, parser=self._active_parser)
