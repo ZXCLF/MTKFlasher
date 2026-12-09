@@ -305,15 +305,28 @@ class PartitionPage(QWidget):
         quick → e（FORMAT：DA 清映射/元数据，秒级，不逐位清数据）。
         full  → es（逐扇区写零，慢但覆写全部数据）。
 
-        es 的写零循环按传入的 sectors 从分区起点顺序写、**不裁剪到分区边界**
-        （见 da_es），传大了会溢出写到相邻分区。故必须用 GPT 分区大小 ÷ 设备
-        扇区大小精确算出扇区数。返回 None = 缺少必要信息，调用方应中止。
+        es 的写零循环按传入的 sectors 从分区起点顺序写。引擎侧 da_es 已修为按
+        分区真实扇区数裁剪（越界即中止），但那是最后一道闸；这里必须先用 GPT
+        分区大小 ÷ 设备扇区大小算出**精确**扇区数，且在除不尽时拒绝——除不尽
+        说明 device_meta 里的 sector_size 与解析分区表时用的不一致（过期/错存储
+        类型），此时算出的扇区数不可信，宁可中止也不冒越界擦掉相邻分区的险。
+        返回 None = 缺少必要信息或参数不可信，调用方应中止。
         """
         if mode == "quick":
             return ["e", name]
         sector_size = self.main.device_meta.get("sector_size", 0)
         size = self.meta.get(name, {}).get("size", 0)
         if not sector_size or not size:
+            return None
+        # 除不尽 = sector_size 可疑（分区大小在 GPT 里恒为扇区整数倍）。此时
+        # 不能靠 floor 兜底——若 sector_size 偏小，floor 结果反而偏大、仍会越界。
+        if size % sector_size != 0:
+            notify_warning(
+                self, "扇区参数不一致，已中止完整擦除",
+                "分区「%s」大小 %d 字节不是设备扇区 %d 的整数倍，说明扇区参数"
+                "可能与解析分区表时不一致。\n为避免越界擦除相邻分区，已中止完整"
+                "擦除。请先「重新读取分区表」刷新扇区参数，或改用快速擦除。"
+                % (name, size, sector_size))
             return None
         return ["es", name, str(max(1, size // sector_size))]
 

@@ -727,11 +727,16 @@ class DaHandler(metaclass=LogBase):
                 res = self.mtk.daloader.detect_partition(partition, parttype)
                 if res[0]:
                     rpartition = res[1]
-                    rsectors = min(sectors * self.config.pagesize,
-                                   rpartition.sectors * self.config.pagesize)
-                    if sectors > rsectors:
-                        self.error(f"Partition {partition} only has {rsectors}, you were using {sectors}. " +
-                                   "Aborting")
+                    # Guard against erasing past the partition boundary.
+                    # NOTE: keep BOTH sides in SECTOR units — the previous code
+                    # computed `rsectors = min(sectors * pagesize,
+                    # rpartition.sectors * pagesize)` (bytes) and then compared
+                    # it against `sectors` (a count), so the guard never fired
+                    # and the wipe loop could run past the partition end into
+                    # adjacent partitions. Callers pass a sector COUNT here.
+                    if sectors > rpartition.sectors:
+                        self.error(f"Partition {partition} only has {rpartition.sectors} sectors, "
+                                   f"you were using {sectors}. Aborting")
                         continue
                     wipedata = b"\x00" * 0x200000
                     error = False
