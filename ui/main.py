@@ -74,6 +74,7 @@ class MainWindow(FluentWindow):
         self._srv_session = None     # 持久 server 会话（懒创建）
         self._srv_cb = None
         self._aborting = False       # 中止中：忽略会话收尾的 done，避免覆盖"已中止"
+        self._cur_kind = None        # 当前操作类型（read/write/erase/connect），供 abort() 判断是否写/擦
         self.device_meta = {}   # 最近一次连接的 {sector_size,total_sectors,disk_size}
         self.busy = False
         self.port = ""
@@ -693,6 +694,17 @@ class MainWindow(FluentWindow):
         正常发 done(END)，因此这里手动复位忙碌状态，并用 _aborting 忽略随后
         可能触发的收尾 done（EOF 路径的 _flush_current）。
         """
+        # 写/擦进行中强杀 server 会让该分区数据不完整（M3-B）：taskkill /F 掐断
+        # DA 会话，正在写的分区停在未完成态。读/连接操作中止无害，但写/擦要让
+        # 用户明确知道后果再决定。设备侧最终影响（是否只需重刷该分区）待真机
+        # 验证，故这里只给匹配风险等级的二次确认，不臆断可逆性。
+        if getattr(self, "_cur_kind", None) in ("write", "erase"):
+            if not confirm(self, "危险：正在写入/擦除",
+                           "当前正在写/擦分区，中途停止会掐断 DA 会话，让该分区"
+                           "数据处于不完整状态。\n\n"
+                           "确定停止吗？停止后请重新刷写受影响的分区。",
+                           yes="停止", cancel="继续刷完"):
+                return
         self._aborting = True
         self._seq = None          # 清空待执行序列，避免停止后继续跑下一步
         self._seq_done = None
