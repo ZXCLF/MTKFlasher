@@ -111,6 +111,20 @@ def resolve_layout(partitions: list[ScatterPartition], disk_size_bytes: int,
       - Normal entries are placed at addr // sector_size. An entry marked
         NEEDRESIZE has its end snapped to right before the reserved-from-end
         region.
+
+    The resolved layout is validated for three invariants before being
+    returned; any violation raises ValueError so the caller (GPT 重建页 /
+    CLI) surfaces an error instead of flashing a corrupt partition table:
+
+      1. No negative LBA — a first_lba < 0 means the layout needs more disk
+         than disk_size_bytes provides (reserved-from-end underflow).
+      2. No overlap — a.last_lba >= b.first_lba for adjacent partitions means
+         scatter addr/size are self-inconsistent; flashing it would produce a
+         CRC-valid GPT whose partitions alias each other's data.
+      3. No overflow past the end of the disk (last_lba >= total_lba).
+
+    These are hard errors, not warnings: a corrupt GPT is unrecoverable
+    without a working preloader, so we refuse to generate/flash it.
     """
     total_lba = disk_size_bytes // sector_size
 
@@ -166,7 +180,38 @@ def resolve_layout(partitions: list[ScatterPartition], disk_size_bytes: int,
         resolved.append(ResolvedPartition(p.name, first, last, p.raw_index))
 
     resolved.sort(key=lambda r: r.first_lba)
+
+    _validate_layout(resolved, total_lba)
     return resolved
+
+
+def _validate_layout(resolved: list[ResolvedPartition], total_lba: int) -> None:
+    """Raise ValueError if the resolved layout violates a GPT safety invariant.
+
+    Called by resolve_layout() before returning. Three checks, in order of
+    severity (all are hard errors — a corrupt GPT can brick the device):
+
+      1. negative LBA      → disk too small for the reserved-from-end region
+      2. adjacent overlap  → scatter addr/size self-inconsistent
+      3. overflow past end → partition extends beyond the last usable LBA
+    """
+    for r in resolved:
+        if r.first_lba < 0 or r.last_lba < 0:
+            raise ValueError(
+                f"分区 {r.name} 的 LBA 为负（first={r.first_lba}, "
+                f"last={r.last_lba}）：磁盘容量可能小于分区布局所需，"
+                f"请确认「磁盘容量」填的是整机实际容量。")
+        if r.last_lba >= total_lba:
+            raise ValueError(
+                f"分区 {r.name} 越界（last_lba={r.last_lba} ≥ 总 LBA "
+                f"{total_lba}）：分区大小超出磁盘容量。")
+    for a, b in zip(resolved, resolved[1:]):
+        if a.last_lba >= b.first_lba:
+            raise ValueError(
+                f"分区 {a.name}（last_lba={a.last_lba}）与 {b.name}"
+                f"（first_lba={b.first_lba}）重叠：scatter 的 "
+                f"linear_start_addr / partition_size 不自洽，重建的 GPT "
+                f"会导致分区数据互相覆盖。")
 
 
 def get_reserved_region_sizes(partitions: list[ScatterPartition], sector_size: int

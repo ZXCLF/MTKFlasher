@@ -191,4 +191,48 @@ def test_parse_scatter_no_partitions_raises(tmp_path):
         parse_scatter(str(xml), "ufs")
 
 
+# ---------------- resolve_layout 不变量校验（H1 回归）----------------
+# 这三条是硬安全边界：布局非法却仍生成/刷写 GPT = 不可逆变砖。resolve_layout
+# 必须在返回前拦下，而不是把非法布局交给 generate_gpt_images 打包成
+# "CRC 合法但分区重叠"的镜像。
+
+def test_resolve_overlap_raises():
+    # 两个分区 LBA 区间交叠（scatter addr/size 不自洽）→ 必须抛错，不能生成
+    parts = [
+        _sp("a", 0x100000, 0x3000, idx=0, dl=True),   # first=2048 last=2058
+        _sp("b", 0x102000, 0x3000, idx=1, dl=True),   # first=2058 → 与 a 重叠
+    ]
+    with pytest.raises(ValueError, match="重叠"):
+        resolve_layout(parts, 0x10000000, 4096)
+
+
+def test_resolve_negative_lba_raises():
+    # 磁盘容量小于布局所需（reserved-from-end 倒排越过了盘首）→ first_lba 为负
+    parts = [
+        _sp("boot_a", 0x100000, 0x2000, idx=0, dl=True),
+        _sp("seccfg", 0xFFFF0000, 0x10000000, "RESERVED", idx=1),  # 256MB 保留区
+    ]
+    with pytest.raises(ValueError, match="为负"):
+        resolve_layout(parts, 0x1000000, 4096)   # 磁盘仅 16MB
+
+
+def test_resolve_overflow_past_disk_raises():
+    # 普通分区 size 超出磁盘总容量 → last_lba ≥ total_lba，必须拒绝
+    disk = 0x1000000   # 16MB / 4096 = 4096 LBA
+    parts = [_sp("huge", 0x0, 0x2000000, idx=0, dl=True)]   # 32MB 分区
+    with pytest.raises(ValueError, match="越界"):
+        resolve_layout(parts, disk, 4096)
+
+
+def test_resolve_valid_layout_passes():
+    # 合法布局不得误报：相邻但不重叠、都在盘内
+    parts = [
+        _sp("a", 0x100000, 0x2000, idx=0, dl=True),   # first=2048 last=2055
+        _sp("b", 0x102000, 0x2000, idx=1, dl=True),   # first=2056 last=2063
+    ]
+    r = resolve_layout(parts, 0x10000000, 4096)
+    assert [p.name for p in r] == ["a", "b"]
+    assert r[0].last_lba < r[1].first_lba
+
+
 needs_pkg  # 保留引用，避免 lint 未使用告警

@@ -67,6 +67,41 @@ def _detect_storage_from_log(text):
     return None
 
 
+def _validate_pgpt_entries(entries, total_lba):
+    """校验从 PGPT.img 读出的分区条目，返回错误字符串列表（空 = 通过）。
+
+    与 mtk_gpt.scatter._validate_layout 同一套不变量（负 LBA / 重叠 / 越界），
+    但作用于「已有 PGPT.img」文件里读出的条目——这些条目不经过 resolve_layout，
+    是用户从别处拿来的镜像，几何完全固化在文件里，刷错就是不可逆的分区表损坏。
+    entries: dict[name -> (guid, first_lba, last_lba)]；total_lba: 盘总 LBA。
+    """
+    errs = []
+    ordered = sorted(entries.items(), key=lambda kv: kv[1][1])
+    for name, (_g, first, last) in ordered:
+        if first < 0 or last < 0:
+            errs.append("分区 %s 的 LBA 为负（first=%d, last=%d）" % (name, first, last))
+        if total_lba and last >= total_lba:
+            errs.append("分区 %s 越界（last_lba=%d ≥ 总 LBA %d）" % (name, last, total_lba))
+    for (na, _ga, fa, la), (nb, _gb, fb, _lb) in zip(
+            [(n, g, f, l) for n, (g, f, l) in ordered],
+            [(n, g, f, l) for n, (g, f, l) in ordered[1:]]):
+        if la >= fb:
+            errs.append("分区 %s（last=%d）与 %s（first=%d）重叠" % (na, la, nb, fb))
+    return errs
+
+
+def _validate_pgpt_image(pgpt_path, sector):
+    """读取 PGPT.img 并校验其分区条目，返回 (错误列表, 分区数)。
+
+    读取/签名失败抛异常由调用方处理；校验失败返回非空错误列表。
+    """
+    import struct
+    from mtk_gpt import read_existing_entries
+    existing, hdr = read_existing_entries(pgpt_path, sector)
+    total_lba = struct.unpack_from("<Q", hdr, 32)[0] + 1
+    return _validate_pgpt_entries(existing, total_lba), len(existing)
+
+
 class GptPage(QWidget):
     def __init__(self, main):
         super().__init__()
@@ -575,6 +610,23 @@ class GptPage(QWidget):
                 "上方「磁盘容量」字段；但镜像必须与本机匹配（原机备份或同机型 scatter），\n"
                 "刷入不匹配的布局会破坏数据区。\n"
                 "该操作不可撤销，确定继续？")
+
+        # 刷写前最终校验：无论镜像来自「生成」还是用户自带的 PGPT.img，都重新读
+        # 一遍分区条目，拦下负 LBA / 重叠 / 越界。这是 GPT 写坏 = 不可逆变砖的
+        # 最后一道闸——生成的镜像已在 resolve_layout 校验过，但用户自带的镜像
+        # 几何固化在文件里、从没经过校验，必须在此独立把关。
+        try:
+            errs, _n = _validate_pgpt_image(pgpt, self._sector)
+        except Exception as e:
+            notify_error(self, "GPT 校验失败",
+                         "读取 PGPT.img 出错（请确认「存储类型」与镜像实际扇区一致）：%s" % e)
+            return
+        if errs:
+            notify_error(self, "GPT 校验未通过，已拒绝刷写",
+                         "所选 PGPT.img 的分区布局不合法，刷入会导致分区数据互相覆盖或"
+                         "设备无法启动：\n\n" + "\n".join(errs[:8])
+                         + ("\n…" if len(errs) > 8 else ""))
+            return
 
         if not self._confirm("确认刷写 GPT", confirm_text):
             return
