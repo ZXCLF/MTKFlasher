@@ -7,6 +7,7 @@
     python main.py --selftest # 无界面，跑解析器冒烟测试（CI / 验证用）
 """
 import os
+import random
 import sys
 
 # 拒绝 UAC 提权后置 True，待主窗口起来在界面提示
@@ -53,6 +54,51 @@ def _warn_not_admin(win):
         "未以管理员身份运行",
         "Windows 下访问 MTK USB 设备通常需要管理员权限，当前可能无法连接设备。"
         "请右键以管理员身份重新运行，或用命令行参数 --no-elevate 关闭此提权提示。")
+
+
+def _maybe_easter_egg(win):
+    """Windows 限定彩蛋：默认 5% 几率弹出「建议安装 Arch Linux」。
+
+    纯趣味，不影响任何刷机逻辑。「是 / 绝对是」打开 Arch Wiki 安装指南，
+    「否」温和关闭。仅 Windows 出现（本软件在 Linux 下开发），非 Windows 直接返回。
+
+    测试旁路（开发调试时 5% 难以命中）：环境变量 MTKFLASHER_EGG
+        =1      强制显示（跳过 Windows 与 5% 随机判定，任何平台都能预览）
+        =0      强制隐藏（即使 Windows 命中随机也不弹）
+        未设置   走默认：仅 Windows + 5% 随机
+    """
+    egg = os.environ.get("MTKFLASHER_EGG")
+    if egg == "0":
+        return
+    if egg != "1":
+        # 未强制：仅 Windows + 5% 随机
+        if os.name != "nt" or random.random() > 0.05:
+            return
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+    from qfluentwidgets import PrimaryPushButton
+    from ui.fluent import MessageBox
+
+    box = MessageBox("彩蛋", (
+        "检测到您正在使用非自由的 Windows 操作系统。由于本软件在 Linux 下开发，"
+        "Windows 可能存在兼容性问题。为了保证您的刷机体验，建议您立即安装 Arch Linux。"
+        "是否为您打开 Arch Wiki 安装指南？（本弹窗 5% 几率出现）"), win)
+
+    wiki = "https://wiki.archlinux.org/title/Installation_guide"
+    yes = box.yesButton
+    yes.setText("是")
+    # 中间按钮「绝对是」：MessageBox 只有内建 yes/cancel，手动插进 buttonLayout 中间。
+    definitely = PrimaryPushButton("绝对是", box.buttonGroup)
+    box.buttonLayout.insertWidget(1, definitely, 1)   # 索引 1 = yes 与 cancel 之间
+    no = box.cancelButton
+    no.setText("否")
+
+    def _open_wiki():
+        QDesktopServices.openUrl(QUrl(wiki))
+
+    yes.clicked.connect(_open_wiki)
+    definitely.clicked.connect(_open_wiki)
+    box.exec()
 
 
 def selftest():
@@ -157,6 +203,7 @@ def main():
     if _ADMIN_DECLINED:
         win.activateWindow()     # 确保 InfoBar 有正确的父窗口几何
         _warn_not_admin(win)
+    _maybe_easter_egg(win)       # Windows 5% 彩蛋（MTKFLASHER_EGG 可强制显示/隐藏）
     sys.exit(app.exec())
 
 
