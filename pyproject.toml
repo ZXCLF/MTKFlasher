@@ -1,6 +1,6 @@
 [project]
 name = "mtkflasher"
-version = "0.2.0"
+version = "0.3.0"
 description = "MTK flash/exploit GUI client"
 requires-python = ">=3.12"
 dependencies = [
