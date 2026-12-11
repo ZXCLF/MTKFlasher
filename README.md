@@ -195,6 +195,19 @@ Windows 下 mtkclient 通过 libusb 直接访问 MTK 的 USB 设备，这要求�
 3. 选中 MTK 设备（USB ID `0E8D xxxx`），右侧驱动选 **WinUSB**，点 **Install Driver**。
 4. 完成后改用工具的 **USB(libusb) 模式**连接（不再是 COM 串口）。
 
+### 串口（COM）模式的局限
+
+项目默认走 WinUSB / USB(libusb)，COM 串口只是没条件换驱动时的后备。除了口号漂移、握手窗口（约 0.3s）更难抓、带宽低（串口 460800 波特 ≈ 46KB/s，远低于 USB 批量传输）之外，**exploit 救砖能力也受传输限制**：
+
+| exploit（`--ptype`） | 依赖 | COM 串口可用 |
+|---|---|---|
+| `kamakiri` / `kamakiri2`（**默认**）/ `kamakiripl` | USB 控制传输（`ctrl_transfer` / `usb.core` / CDC） | 仅 USB |
+| `amonet` / `hashimoto` | 只用绑定的读写接口，无裸 USB 调用 | 代码层面串口可用 |
+
+底层 mtkclient 默认 payload 为 `kamakiri2`（见 `mtkclient/config/mtk_config.py`），而 kamakiri 家族靠 USB 控制传输实现内核写原语，协议上就离不开裸 USB 端点，串口的 `SerialClass` 没有对应的 CDC 控制通道。因此**要在 Windows 上做 exploit 救砖，请务必走 USB(libusb) 模式**；
+
+串口下只有`amonet` / `hashimoto` 两条路径在代码上不依赖 USB，可显式 `--ptype amonet` / `--ptype hashimoto`指定，但实际成功率仍以真机为准。
+
 ## 架构
 
 ```text

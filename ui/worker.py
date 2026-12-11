@@ -1,13 +1,21 @@
 # -*- coding: utf-8 -*-
 """mtkclient 子进程封装（UI 2.0）。
 
-界面只和 MtkWorker 打交道：
+界面只和这里的两个 worker 类打交道。两者都把子进程的原始输出解析成结构化
+信号（用 session.Session 解析），对外接口对齐：
     line      原始输出流（含 ANSI，界面层负责清洗显示）
     progress  解析出的百分比
     done      (returncode, 完整输出, 是否超时)
 
-每条命令起一个独立的 `mtk.py <cmd>` 子进程。mtkclient 没有常驻 server
-模式，所以这里用一次性进程，简单可靠、对 mtkclient 零改动。
+MtkWorker（一次性进程）
+    每条命令起一个独立的 `mtk.py <cmd>` 子进程：connect/read/write/erase 等。
+    适合单发命令——握手一次、跑完即退，简单可靠、对 mtkclient 零改动。
+
+MtkServerSession（常驻 server，主力）
+    起一个 `mtk.py server` 子进程，只做一次 connect + configure_da，之后每条
+    命令通过 stdin（`cid\\t<args>`）复用同一 DA 会话。避免逐分区/逐步骤反复
+    握手（握手慢且易卡死）。用 submit(args, timeout) 排队命令，子进程用
+    @@MTKFLASH_*(...)@@ marker 包裹每条命令的输出边界，END 时发出 done。
 """
 import os
 import queue
