@@ -324,11 +324,17 @@ class MainWindow(FluentWindow):
         dv = QVBoxLayout(self.tab_device)
         dv.setContentsMargins(0, 0, 0, 0)
         dv.setSpacing(16)                     # 卡片间距 16px
+        # 平台 USB 标签（HintCard 文案要用；提前算，_build_conn_settings 复用同值）
+        self._usb_label = "WinUSB" if os.name == "nt" else "USB(libusb)"
         # 连接方式说明（持久 HintCard，替代散落长文本）
         dv.addWidget(HintCard(
             "默认 USB(libusb) 模式：走 mtkclient 自动握手，不受 COM 口号漂移影响，"
             "对 preloader 极短的握手窗口（约 0.3s）更稳。适用于 MT6991 的 DA / Auth 已自动载入，"
-            "如需换用其他引导文件可点对应按钮选择。",
+            "如需换用其他引导文件可点对应按钮选择。\n\n"
+            "COM 串口仅作后备，能力受限：口号会漂移、握手窗口更难抓、带宽远低于 USB；"
+            "且 exploit 救砖不可用——默认 kamakiri2 及 kamakiri 家族依赖 USB 控制传输"
+            "（串口无 CDC 通道），串口下仅 amonet / hashimoto 在代码上可行。"
+            "要做 exploit 救砖，请务必用 %s 模式。" % self._usb_label,
             level="info"))
         dv.addWidget(self._build_conn_settings())
         # 概览卡保持紧凑自然高度（不设 stretch 填满视口）：8 行表格行高舒适，
