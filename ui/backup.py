@@ -336,6 +336,27 @@ def backup_lba_from_pgpt(pgpt_path):
         return 0
 
 
+def sgpt_offset(total_sectors, size, sector_size):
+    """备份 GPT 在盘尾的写入偏移（字节）；无法定位时返回 0。
+
+    GPT 的备份表放在盘尾：偏移 = (总扇区数 - 表占用扇区数) × 扇区大小。
+    mtkclient 没有 "sgpt" 分区关键字（da_write 只特判 "gpt"），按名写会
+    "Couldn't detect partition" 且退出码仍为 0，因此写回 SGPT 只能走偏移。
+    返回 0 = 缺参数/盘太小，调用方应跳过（SGPT 只是冗余副本）。
+    """
+    try:
+        total = int(total_sectors or 0)
+        sec = int(sector_size or 0)
+        size = int(size or 0)
+    except (TypeError, ValueError):
+        return 0
+    if total <= 0 or sec <= 0 or size <= 0:
+        return 0
+    sectors = (size + sec - 1) // sec
+    off = (total - sectors) * sec
+    return off if off > 0 else 0
+
+
 def rebuild_sgpt_from_pgpt(pgpt_data, total_sectors):
     """由主 GPT 原始数据在本地重建备份 GPT 原始数据（纯函数，返回 bytes）。
     """

@@ -24,6 +24,7 @@ from ..fluent import (
     BodyLabel, HintCard,
 )
 
+from .. import backup
 from .. import config
 from .. import theme
 
@@ -578,17 +579,18 @@ class GptPage(QWidget):
                 notify_warning(self, "提示", "请先生成镜像，或在「已有 PGPT.img」选择要刷入的镜像。")
                 return
             # 规范写法：w gpt 是 mtkclient 关键字，裸写 user 区 0x0，不依赖现有 GPT。
-            # SGPT 是盘尾冗余副本，主 GPT 就位后按名字补写（仅主表即可启动）。
+            # SGPT 是盘尾冗余副本：引擎没有 "sgpt" 关键字，必须按偏移裸写；
+            # 用自有 PGPT.img 时不再写 data/gpt 里可能残留的旧 SGPT（几何不一致）。
             steps = [
                 (["w", "gpt", pgpt], "gpt (主 GPT，裸写 user 0x0)"),
             ]
-            # 生成的流程才有 SGPT；刷自己的镜像时没有 SGPT，只写主 GPT（足够启动）
-            if os.path.isfile(sgpt):
-                steps.append((["w", "sgpt", sgpt], "sgpt (备份 GPT，冗余)"))
+            sgpt_step = self._sgpt_step(sgpt, using_own=using_own)
+            if sgpt_step:
+                steps.append(sgpt_step)
             confirm_text = (
                 "将用规范写法写入 GPT：\n"
                 "  w gpt  → 主 GPT 裸写到 user 区起始(0x0)，不依赖现有分区表；\n"
-                + ("  w sgpt → 备份 GPT（盘尾冗余副本）。\n\n" if os.path.isfile(sgpt)
+                + ("  wo     → 备份 GPT 写到盘尾（冗余副本）。\n\n" if sgpt_step
                    else "  （未生成 SGPT，仅写主 GPT，足够启动。）\n\n"))
             if using_own:
                 # 直接刷原机备份的 PGPT.img：几何（分区偏移/大小/SGPT 位置）已固化在
@@ -600,7 +602,7 @@ class GptPage(QWidget):
                     % os.path.basename(pgpt))
             confirm_text += "该操作不可撤销，写错会导致设备无法启动。\n\n确定继续？"
         else:
-            # raw 恢复：先写 PGPT 到 user 区起始(0x0)恢复可读 GPT，再按名字补 SGPT
+            # raw 恢复：先写 PGPT 到 user 区起始(0x0)恢复可读 GPT，再按盘尾偏移补 SGPT
             if not os.path.isfile(pgpt) or not os.path.isfile(sgpt):
                 notify_warning(
                     self, "缺少 GPT 镜像",
@@ -612,13 +614,16 @@ class GptPage(QWidget):
             steps = [
                 (["wo", "0x0", hex(os.path.getsize(pgpt)), pgpt,
                   "--parttype", parttype], "PGPT (raw @ user 0x0)"),
-                (["w", "sgpt", sgpt], "sgpt (GPT 恢复后按名字补写)"),
             ]
+            sgpt_step = self._sgpt_step(sgpt)
+            if sgpt_step:
+                steps.append(sgpt_step)
             confirm_text = (
                 "主 GPT 损坏恢复模式：\n"
                 "  1) 先按地址把 PGPT 写到 user 区起始(0x0)，恢复出可读的 GPT；\n"
-                "  2) 再按分区名补写 SGPT。\n\n"
-                "PGPT/SGPT 的分区几何在生成/patch 时已算入镜像，本次按地址刷写不再引用\n"
+                + ("  2) 再按盘尾偏移补写 SGPT（冗余副本）。\n\n" if sgpt_step
+                   else "  2) 缺少总扇区数，跳过 SGPT（仅主表即可启动）。\n\n")
+                + "PGPT/SGPT 的分区几何在生成/patch 时已算入镜像，本次按地址刷写不再引用\n"
                 "上方「磁盘容量」字段；但镜像必须与本机匹配（原机备份或同机型 scatter），\n"
                 "刷入不匹配的布局会破坏数据区。\n"
                 "该操作不可撤销，确定继续？")
@@ -649,6 +654,25 @@ class GptPage(QWidget):
         ok = sum(1 for rc, _ in results if rc == 0)
         self.main.append_log("[GPT] 刷写结束：%d/%d 步成功\n"
                              % (ok, len(results)))
+
+    def _sgpt_step(self, path, using_own=False):
+        """生成 SGPT 的盘尾裸写步骤；不可用时返回 None。
+
+        不用 `w sgpt`：引擎 da_write 只特判 "gpt"，没有 "sgpt" 关键字，
+        按名写会报 "Couldn't detect partition" 但退出码仍是 0（假成功）。
+        刷入自有 PGPT.img 时也不写 data/gpt 里可能残留的旧 SGPT。
+        """
+        if using_own or not os.path.isfile(path):
+            return None
+        size = os.path.getsize(path)
+        off = backup.sgpt_offset(self.main.device_meta.get("total_sectors"),
+                                 size, self._sector)
+        if not off:
+            self.main.append_log(
+                "[GPT] 缺少总扇区数/扇区大小，跳过 SGPT（主表足够启动）\n")
+            return None
+        return (["wo", hex(off), hex(size), path],
+                "sgpt (备份 GPT @盘尾 0x%x)" % off, True)
 
     def _confirm(self, title, text):
         return confirm(self, title, text, yes="确认执行", cancel="取消")

@@ -578,9 +578,9 @@ class BackupPage(QWidget):
             bak_backup = os.path.join(d, "gpt", "backup.bin")
             ss = int(self.main.device_meta.get("sector_size") or 0)
             total_sec = int(self.main.device_meta.get("total_sectors") or 0)
-            if os.path.isfile(bak_backup) and ss and total_sec:
+            if os.path.isfile(bak_backup):
                 blen = os.path.getsize(bak_backup)
-                backup_off = (total_sec - (blen + ss - 1) // ss) * ss
+                backup_off = backup.sgpt_offset(total_sec, blen, ss)
                 if backup_off > 0:
                     # 第三个元素 True = best_effort：序列引擎（main._on_seq_step_done）
                     # 只在 len(step)>2 时把该步当"尽力而为"，失败仅记录、不中止后续

@@ -191,6 +191,26 @@ def test_preloader_region_size_from_meta():
     assert bk.preloader_region_size({"boot1_size": "bad"}, "boot1") == 0
 
 
+# ---------------- sgpt_offset：备份 GPT 的盘尾偏移 ----------------
+
+def test_sgpt_offset_sits_at_disk_tail():
+    # 1000 扇区 × 512B，表占 2 扇区 -> 偏移 = (1000-2)*512
+    assert bk.sgpt_offset(1000, 2 * 512, 512) == (1000 - 2) * 512
+
+
+def test_sgpt_offset_rounds_up_partial_sector():
+    # 513 字节占 2 个 512B 扇区
+    assert bk.sgpt_offset(1000, 513, 512) == (1000 - 2) * 512
+
+
+def test_sgpt_offset_rejects_missing_or_bad_params():
+    assert bk.sgpt_offset(0, 1024, 512) == 0
+    assert bk.sgpt_offset(1000, 0, 512) == 0
+    assert bk.sgpt_offset(1000, 1024, 0) == 0
+    assert bk.sgpt_offset(None, None, None) == 0
+    assert bk.sgpt_offset(2, 4 * 512, 512) == 0      # 盘比表还小
+
+
 def test_load_gpt_backup_roundtrip_and_corruption(tmp_path):
     from mtk_gpt import gpt
     from mtk_gpt.scatter import ResolvedPartition
