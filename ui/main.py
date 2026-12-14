@@ -831,17 +831,36 @@ class MainWindow(FluentWindow):
         if srv is not None and srv.isRunning():
             # 线程存活：只有子进程也活着才复用。子进程已死（超时/中止后 run() 已
             # break、正在收尾）时，复用会让 submit() 的命令进 _cmdq 却无人消费、
-            # done 永不发出，busy 永久卡死（M2）。故等待线程真正结束（收尾窗口
-            # 毫秒级），再走下方"断开信号+重建"分支拿到一个全新会话。
+            # done 永不发出，busy 永久卡死（M2）。故等待线程真正结束，再走下方
+            # "断开信号+重建"分支拿到一个全新会话。
             if srv.proc is not None and srv.proc.poll() is None:
                 return True
-            srv.wait(300)   # 收尾窗口毫秒级，300ms 足够；超时也继续往下重建
-        # 旧会话已停止（中止/异常结束）：断开信号并安排回收，避免重复连接与泄漏
+        # 旧会话已停止（中止/异常结束）：断开信号并回收，避免重复连接与泄漏。
+        # 注意两点：
+        #   1) PySide6 的 QObject.disconnect() 不接受无参调用（会抛 TypeError），
+        #      必须逐信号断开；否则旧会话的 done 仍会进 _on_srv_done，串到新会话
+        #      的 _srv_cb 上（序列跳步/重复推进）。
+        #   2) run() 收尾最长约 4s（关 stdin + wait(1) + 强杀 + wait(3)），原来只
+        #      等 300ms 就 deleteLater，QThread 在运行中被销毁会直接 abort。
         if srv is not None:
-            try:
-                srv.disconnect()
-            except Exception:
-                pass
+            for sig in (srv.line, srv.progress, srv.device, srv.partition,
+                        srv.storage, srv.boot_sizes, srv.done):
+                try:
+                    sig.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+            if srv.isRunning():
+                srv.stop()
+                try:
+                    srv._kill_tree()
+                except Exception:
+                    pass
+                if not srv.wait(5000):
+                    # 线程仍未结束：此时 deleteLater 会在运行中销毁 QThread，
+                    # 宁可本次不建新会话，让调用方提示"无法建立设备会话"。
+                    self.append_log(
+                        "[会话] 旧会话线程 5s 内未退出，本次不新建会话\n")
+                    return False
             srv.deleteLater()
             self._srv_session = None
         base = self._build_base_args(port_override)
@@ -861,6 +880,10 @@ class MainWindow(FluentWindow):
 
     def _on_srv_done(self, rc, text, timed_out):
         """server 会话单条命令完成：走与 on_done 相同的收尾逻辑。"""
+        # 旧会话的信号虽已断开，但断开前已入队的 done 仍会投递到这里；只认当前
+        # 会话，避免旧命令的收尾串到新命令的 busy/_srv_cb 上。
+        if self.sender() is not self._srv_session:
+            return
         # 中止导致的收尾（EOF 触发 _flush_current）不覆盖"已中止"状态，也不复位
         # busy（abort() 已自行复位）。但本次已解析到的分区表/设备元数据仍要回填
         # （M3-A）：否则中止一次"读取分区表"后，即便设备已成功吐出 GPT，分区表页
