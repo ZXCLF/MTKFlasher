@@ -3,6 +3,16 @@ from threading import Lock
 
 from . import mtio
 
+# httpx 只服务 URL 模式：本地文件路径不强制安装。做成模块级可选导入，
+# 这样 readinto1 的 except 分支能引用到同一个名字（此前在 __init__ 里
+# 局部 import，超时分支会抛 NameError 而不是重试）。
+try:
+    import httpx
+except ImportError:  # pragma: no cover - 由 __init__ 给出明确提示
+    httpx = None
+
+_HTTP_ERRORS = (httpx.HTTPError,) if httpx is not None else (OSError,)
+
 
 class HttpRangeFileMTIO(mtio.MTIOBase):
     def readable(self) -> bool:
@@ -16,27 +26,40 @@ class HttpRangeFileMTIO(mtio.MTIOBase):
             return 0
 
         end_pos = min(off + sz - 1, self.size - 1)
-        expected_size = end_pos - off + 1
+        expected_size = max(0, end_pos - off + 1)
         received = 0
 
         retry_count = 0
 
         while received < expected_size:
             headers = {"Range": f"bytes={off+received}-{end_pos}"}
+            before = received
             try:
                 with self.client.stream("GET", self.url, headers=headers) as r:
                     if r.status_code != 206:
                         raise io.UnsupportedOperation(f"Remote did not return partial content: {self.url} {r.status_code} {r.request.headers}")
                     for chunk in r.iter_bytes(8192):
-                        buf[received : received + len(chunk)] = chunk
-                        received += len(chunk)
+                        # 服务端可能多给：只写还缺的部分，绝不越界写 buf。
+                        room = expected_size - received
+                        piece = chunk[:room]
+                        buf[received : received + len(piece)] = piece
+                        received += len(piece)
                         with self.lock:
-                            self.transferred_bytes += len(chunk)
-            except httpx.ConnectTimeout as e:
+                            self.transferred_bytes += len(piece)
+                        if received >= expected_size:
+                            break
+            except _HTTP_ERRORS as e:
                 retry_count += 1
-                print(f'connection timeout, {retry_count=} {e}')
+                print(f'range request failed, {retry_count=} {e}')
                 if retry_count >= self.max_retry:
-                    raise e
+                    raise
+                continue
+            if received == before:
+                # 206 但没有数据：没有进展就不能无限重试（否则线程永久挂住）。
+                retry_count += 1
+                if retry_count >= self.max_retry:
+                    raise IOError(
+                        "remote returned no data at offset 0x%x" % (off + received))
         return received
 
     def readinto(self, off: int, size: int, ba) -> int:
@@ -54,7 +77,9 @@ class HttpRangeFileMTIO(mtio.MTIOBase):
         return ba[:n]
 
     def __init__(self, url: str, max_retry = 10, headers=None):
-        import httpx  # 惰性导入：仅网络输入需要，本地文件路径无需安装 httpx
+        if httpx is None:
+            raise ImportError(
+                "URL mode requires httpx: pip install httpx")
         client = httpx.Client()
         self.url = url
         self.client = client
