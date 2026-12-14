@@ -185,3 +185,47 @@ def test_expand_raw_length_mismatch_raises(tmp_path):
     src.write_bytes(_header(2, 1) + _chunk(sparse.CHUNK_RAW, 2, b"ABCD" * 128))
     with pytest.raises(sparse.SparseError, match="RAW 长度异常"):
         sparse.expand(str(src), str(tmp_path / "o.img"))
+
+
+# ---------------- expand: 流式写（大块/填充不一次性进内存）----------------
+
+def test_expand_large_dontcare_is_correct(tmp_path):
+    # 4096 块 × 512B = 2MB：走分块写零，内容与长度都必须正确
+    src = tmp_path / "s.img"
+    src.write_bytes(_image([_dontcare_chunk(4096)]))
+    dst = tmp_path / "out.img"
+    sparse.expand(str(src), str(dst))
+    assert dst.stat().st_size == 4096 * 512
+    assert dst.read_bytes() == b"\x00" * (4096 * 512)
+
+
+def test_expand_dontcare_consumes_payload(tmp_path):
+    # DONT_CARE 若带 payload 字节，必须跳过后再读下一个 chunk，否则会错位
+    raw = b"ABCD" * 128
+    chunks = [
+        (sparse.CHUNK_DONT_CARE, 1, b"\x00" * 8),
+        (sparse.CHUNK_RAW, 1, raw),
+    ]
+    src = tmp_path / "s.img"
+    src.write_bytes(_image(chunks))
+    dst = tmp_path / "out.img"
+    sparse.expand(str(src), str(dst))
+    assert dst.read_bytes() == b"\x00" * 512 + raw
+
+
+def test_expand_fill_skips_extra_payload(tmp_path):
+    fill = b"\xde\xad\xbe\xef"
+    src = tmp_path / "s.img"
+    src.write_bytes(_image([(sparse.CHUNK_FILL, 2, fill + b"\x00" * 4)]))
+    dst = tmp_path / "out.img"
+    sparse.expand(str(src), str(dst))
+    assert dst.read_bytes() == fill * 2 * 128
+
+
+def test_expand_fill_bad_alignment_raises(tmp_path):
+    # block 不是 4 的倍数时 4 字节填充无法铺满，必须拒绝而不是写短
+    src = tmp_path / "s.img"
+    src.write_bytes(_header(1, 1, blk=101)
+                    + _chunk(sparse.CHUNK_FILL, 1, b"\x01\x02\x03\x04"))
+    with pytest.raises(sparse.SparseError, match="不是 4 的倍数"):
+        sparse.expand(str(src), str(tmp_path / "o.img"))
