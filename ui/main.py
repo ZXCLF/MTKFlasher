@@ -77,6 +77,8 @@ class MainWindow(FluentWindow):
         self._active_parser = None   # 当前活跃解析器（MtkWorker 或 server 会话的 sess.Session）
         self._srv_session = None     # 持久 server 会话（懒创建）
         self._srv_cb = None
+        self._srv_base_args = None   # 建会话时的 base_args 快照（检测参数变更）
+        self._srv_stale_warned = False
         self._aborting = False       # 中止中：忽略会话收尾的 done，避免覆盖"已中止"
         self._cur_kind = None        # 当前操作类型（read/write/erase/connect），供 abort() 判断是否写/擦
         self.device_meta = {}   # 最近一次连接的 {sector_size,total_sectors,disk_size}
@@ -834,6 +836,7 @@ class MainWindow(FluentWindow):
             # done 永不发出，busy 永久卡死（M2）。故等待线程真正结束，再走下方
             # "断开信号+重建"分支拿到一个全新会话。
             if srv.proc is not None and srv.proc.poll() is None:
+                self._warn_if_base_args_changed(port_override)
                 return True
         # 旧会话已停止（中止/异常结束）：断开信号并回收，避免重复连接与泄漏。
         # 注意两点：
@@ -866,6 +869,8 @@ class MainWindow(FluentWindow):
         base = self._build_base_args(port_override)
         srv = MtkServerSession(base, kind="connect", parent=self)
         self._srv_session = srv
+        self._srv_base_args = list(base)
+        self._srv_stale_warned = False
         self._active_parser = srv.session
         srv.line.connect(self.append_log)
         srv.line.connect(self.tab_gpt.on_log_line)
@@ -877,6 +882,25 @@ class MainWindow(FluentWindow):
         srv.done.connect(self._on_srv_done)
         srv.start()
         return True
+
+    def _warn_if_base_args_changed(self, port_override=None):
+        """连接参数改过但会话仍复用时提示一次。
+
+        base_args（端口/DA/Auth/preloader/ME_ID）只在会话启动时生效；不提示
+        的话用户会以为新参数已经用上，然后反复排查"为什么还是旧行为"。
+        """
+        if self._srv_base_args is None:
+            return
+        current = self._build_base_args(port_override)
+        if current == self._srv_base_args:
+            self._srv_stale_warned = False   # 参数又改回来了，允许再次提示
+            return
+        if self._srv_stale_warned:
+            return
+        self._srv_stale_warned = True
+        self.append_log(
+            "[会话] 连接参数已变更（端口/DA/Auth/preloader），当前仍复用旧会话；"
+            "点「停止」后重新连接才会生效\n")
 
     def _on_srv_done(self, rc, text, timed_out):
         """server 会话单条命令完成：走与 on_done 相同的收尾逻辑。"""
