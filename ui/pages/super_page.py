@@ -164,6 +164,7 @@ class SuperPage(QWidget):
         super().__init__()
         self.main = main
         self._worker = None
+        self._closing = False
         self._super_img = ""      # 最近一次合成/检测到的可用 super.img
         self._def_info = None     # 解析出的 super_def 摘要
         self._allowed = ""        # 最近一次 set_enabled 收到的权限集（判断可写）
@@ -471,6 +472,7 @@ class SuperPage(QWidget):
         return args, out
 
     def _start_pack(self):
+        self._closing = False
         if self._worker is not None:
             notify_warning(self, "提示", "已有合成任务在运行。")
             return
@@ -515,6 +517,8 @@ class SuperPage(QWidget):
     def _on_done(self, rc, _out, timed_out):
         self._set_busy(False)
         self._worker = None
+        if self._closing:
+            return
         if rc == 0:
             self.lbl_status.setText("✓ super.img 合成完成：%s" % self._super_img)
             notify_success(self, "合成完成", "super.img 已生成：%s" % self._super_img)
@@ -532,6 +536,28 @@ class SuperPage(QWidget):
         if self._worker is not None:
             self._worker.stop()
             self.lbl_status.setText("正在中止…")
+
+    def is_busy(self):
+        """是否有本地合成任务在跑（供主窗口关闭前判断）。"""
+        return self._worker is not None
+
+    def shutdown(self):
+        """退出前停止合成线程，返回 True 表示线程已结束。"""
+        self._closing = True
+        w = self._worker
+        if w is None:
+            return True
+        w.stop()
+        if not w.wait(5000):
+            try:
+                w._kill_tree()
+            except Exception:
+                pass
+            if not w.wait(3000):
+                return False
+        self._worker = None
+        self._set_busy(False)
+        return True
 
     def _set_busy(self, busy):
         self._busy = busy

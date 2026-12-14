@@ -103,6 +103,7 @@ class PayloadPage(QWidget):
         super().__init__()
         self.main = main
         self._worker = None
+        self._closing = False
         self._payload_source = ""   # 当前 payload 源（本地路径或 URL）
         self._headers = {}          # URL 模式的自定义请求头
         self._partitions = []     # scan 出的分区信息
@@ -325,6 +326,7 @@ class PayloadPage(QWidget):
 
     # ---------------- 解包
     def _start_extract(self):
+        self._closing = False
         if self._worker is not None:
             notify_warning(self, "提示", "已有解包任务在运行。")
             return
@@ -377,6 +379,8 @@ class PayloadPage(QWidget):
     def _on_done(self, rc, message, files):
         self._set_busy(False)
         self._worker = None
+        if self._closing:
+            return
         self._last_files = files
         if rc == 0:
             self.progress.setValue(100)
@@ -395,6 +399,27 @@ class PayloadPage(QWidget):
         if self._worker is not None:
             self._worker.cancel()
             self.lbl_status.setText("正在中止…")
+
+    def is_busy(self):
+        """是否有解包任务在跑（供主窗口关闭前判断）。"""
+        return self._worker is not None
+
+    def shutdown(self):
+        """退出前取消解包，返回 True 表示线程已结束。
+
+        Dumper.cancel() 是协作式取消，可能在当前 op 结束前无法退出；
+        超过等待时间就返回 False，让 closeEvent 取消关闭，避免强杀线程。
+        """
+        self._closing = True
+        w = self._worker
+        if w is None:
+            return True
+        w.cancel()
+        if not w.wait(8000):
+            return False
+        self._worker = None
+        self._set_busy(False)
+        return True
 
     def _set_busy(self, busy):
         self.btn_extract.setEnabled(not busy and bool(self._payload_source))

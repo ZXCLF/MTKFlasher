@@ -14,6 +14,7 @@ super 动态分区容器不在本页（走 Super 重组页单独合成）。
     - sparse 未展开时 preflight 报错拦下，不会把稀疏元数据刷进分区。
 """
 import os
+import shutil
 import tempfile
 
 from PySide6.QtCore import Qt
@@ -56,6 +57,7 @@ class FlashPage(QWidget):
         super().__init__()
         self.main = main
         self._items = []          # list[flash_plan.FlashItem]
+        self._closing = False
         self._expand_dir = None   # sparse 展开的临时目录（刷写时创建，用完清理）
         self._backup_names = set()  # 用户备份 manifest.json 里已有的分区名
         # payload（ZIP 含 payload.bin）来源状态：非空 = 当前清单来自 payload。
@@ -520,6 +522,7 @@ class FlashPage(QWidget):
         解包走 PayloadWorker（后台、带进度、可取消），解出后进现有 sparse 展开/
         preflight/build_commands/run_sequence 链路。
         """
+        self._closing = False
         if self._extract_worker is not None:
             notify_warning(self, "提示", "已有解包任务在运行。")
             return
@@ -588,6 +591,34 @@ class FlashPage(QWidget):
             self.lbl_status.setText("正在中止解包…")
             self.btn_abort.setEnabled(False)
 
+    def is_busy(self):
+        """是否有 payload 解包任务在跑（供主窗口关闭前判断）。"""
+        return self._extract_worker is not None
+
+    def shutdown(self):
+        """退出前取消解包并清理临时目录，返回 True 表示线程已结束。"""
+        self._closing = True
+        w = self._extract_worker
+        if w is not None:
+            w.cancel()
+            if not w.wait(8000):
+                return False
+            self._extract_worker = None
+        self._cleanup_temp()
+        self._set_busy(False)
+        return True
+
+    def _cleanup_temp(self):
+        """删除 sparse 展开 / payload 解包临时目录。"""
+        for attr in ("_expand_dir", "_payload_dir"):
+            path = getattr(self, attr, None)
+            if path:
+                try:
+                    shutil.rmtree(path, ignore_errors=True)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
     def _set_busy(self, busy):
         """解包期间禁用刷写/解析/选择类按钮，防并发；中止按钮单独控制。"""
         self.btn_flash.setEnabled(not busy and "write" in self._allowed)
@@ -600,6 +631,9 @@ class FlashPage(QWidget):
         """解包完成：把解出的镜像回填到对应项，进 sparse 展开/preflight/刷写链路。"""
         self._extract_worker = None
         self.btn_abort.setEnabled(False)
+        if self._closing:
+            self._set_busy(False)
+            return
         if rc != 0:
             self._set_busy(False)
             self.lbl_status.setText("解包失败：%s" % message)

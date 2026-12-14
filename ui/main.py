@@ -740,6 +740,29 @@ class MainWindow(FluentWindow):
 
     # ---------------- 退出清理：避免 QThread 在运行中被销毁导致 abort
     def closeEvent(self, event):
+        # 页面级本地任务（super 合成 / payload 解包 / sparse 展开）不经过
+        # MtkServerSession，必须单独收尾；否则关窗时 QThread 仍在运行，
+        # PySide6 会直接 abort，并可能遗留 lpmake/python 子进程。
+        pages = [p for p in (getattr(self, "tab_super", None),
+                             getattr(self, "tab_payload", None),
+                             getattr(self, "tab_flash", None)) if p is not None]
+        srv = getattr(self, "_srv_session", None)
+        page_busy = any(p.is_busy() for p in pages)
+        server_busy = (srv is not None and srv.isRunning() and self.busy)
+        if page_busy or server_busy:
+            ok = confirm(self, "任务正在运行",
+                         "有任务正在进行（如 super 合成、payload 解包、读写分区）。\n"
+                         "关闭窗口会中止该任务，确定退出吗？",
+                         yes="中止任务并退出", cancel="取消")
+            if not ok:
+                event.ignore()
+                return
+        for page in pages:
+            if not page.shutdown():
+                self.append_log("[退出] 后台任务未能在超时内停止，已取消关闭\n")
+                event.ignore()
+                return
+
         # 兼容旧的 MtkWorker 路径（已停用）
         w = self.worker
         if w is not None and w.isRunning():
@@ -754,16 +777,7 @@ class MainWindow(FluentWindow):
         # "QThread: Destroyed while thread is still running" 与遗留孤儿进程。
         # 注意：持久会话空闲时 isRunning() 也为 True（线程在等命令），所以
         # "是否有任务"要判 self.busy，不能判 isRunning()——否则空闲关窗也弹确认框。
-        srv = getattr(self, "_srv_session", None)
         if srv is not None and srv.isRunning():
-            if self.busy:
-                ok = confirm(self, "任务正在运行",
-                             "有任务正在进行（如正在等待设备/读写分区）。\n"
-                             "关闭窗口会中止该任务，确定退出吗？",
-                             yes="中止任务并退出", cancel="取消")
-                if not ok:
-                    event.ignore()
-                    return
             srv.stop()
             try:
                 srv._kill_tree()
