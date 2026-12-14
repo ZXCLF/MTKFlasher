@@ -32,6 +32,7 @@ from PySide6.QtCore import QThread, Signal
 from . import config, session as sess
 
 RE_PCT = re.compile(r"(\d{1,3})\.\d\s*%")
+MAX_COMMAND_TEXT = 64 * 1024   # 单条命令回传给 GUI 的文本上限
 
 
 def build_command(args):
@@ -138,6 +139,7 @@ class MtkWorker(QThread):
 
         threading.Thread(target=reader, daemon=True).start()
         chunks = []
+        chunks_size = 0
         deadline = time.time() + self.timeout
         timed_out = False
         while True:
@@ -150,6 +152,9 @@ class MtkWorker(QThread):
             if b:
                 s = b.decode("utf-8", "replace")
                 chunks.append(s)
+                chunks_size += len(s)
+                while chunks_size > MAX_COMMAND_TEXT and len(chunks) > 1:
+                    chunks_size -= len(chunks.pop(0))
                 self.line.emit(s)
                 if self._logf:
                     try:
@@ -271,7 +276,11 @@ class MtkServerSession(QThread):
             except Exception:
                 pass
         if self._current is not None:
-            self._current["text"].append(text)
+            cur = self._current
+            cur["text"].append(text)
+            cur["size"] += len(text)
+            while cur["size"] > MAX_COMMAND_TEXT and len(cur["text"]) > 1:
+                cur["size"] -= len(cur["text"].pop(0))
         self.line.emit(text)
         mm = RE_PCT.findall(text)
         if mm:
@@ -347,7 +356,8 @@ class MtkServerSession(QThread):
                 continue
             if kind == "BEGIN":
                 deadline = self._current.get("deadline") if self._current else None
-                self._current = {"id": payload, "text": [], "deadline": deadline}
+                self._current = {"id": payload, "text": [], "size": 0,
+                                 "deadline": deadline}
                 continue
             if kind == "END":
                 parts = payload.split()
@@ -414,7 +424,13 @@ class MtkServerSession(QThread):
                 self._flush_current(-1, False)
                 break
             if b:
-                self._consume(b.decode("utf-8", "replace"))
+                try:
+                    self._consume(b.decode("utf-8", "replace"))
+                except Exception as e:
+                    # 协议解析失败不能让线程静默死掉，否则 UI 永远等不到 done。
+                    self._emit_text("\n[SERVER] 协议解析失败: %s\n" % e)
+                    self._flush_current(-1, False)
+                    break
 
             # 未 READY：握手/DA 初始化超时则杀掉
             if not self._ready and self._start_deadline is not None:
@@ -430,7 +446,8 @@ class MtkServerSession(QThread):
                 try:
                     self.proc.stdin.write(line.encode("utf-8"))
                     self.proc.stdin.flush()
-                    self._current = {"id": str(cid), "text": [], "deadline": time.time() + timeout}
+                    self._current = {"id": str(cid), "text": [], "size": 0,
+                                     "deadline": time.time() + timeout}
                 except Exception as e:
                     self.done.emit(-1, "常驻会话写入失败: %s" % e, False)
                     break

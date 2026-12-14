@@ -61,6 +61,10 @@ class MainWindow(FluentWindow):
     # COM 模式监听新端口的超时（秒）。preloader 窗口短，但用户可能没及时插线/
     # 进 Preloader 模式，给足 5 分钟。日志文案按此值换算成分钟显示。
     WATCH_TIMEOUT_S = 300
+    # 首次连接/读 GPT 的超时；普通命令默认 4 小时，避免长写被误杀。
+    CONNECT_TIMEOUT_S = 600
+    COMMAND_TIMEOUT_S = 14400
+    LOG_MAX_BLOCKS = 5000   # UI 日志只保留最近 5000 行，完整输出在文件里
 
     def __init__(self):
         super().__init__()
@@ -458,6 +462,7 @@ class MainWindow(FluentWindow):
         self.log = PlainTextEdit()
         self.log.setObjectName("log")
         self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(self.LOG_MAX_BLOCKS)
         self.log.setFont(QFont(theme.FONT_MONO, 10))
         self.log.setMinimumHeight(240)
         dv.addWidget(self.log)
@@ -647,7 +652,8 @@ class MainWindow(FluentWindow):
         if mode == "usb":
             # WinUSB（默认）：mtkclient 内部 wait_for_device 会自己轮询等设备
             # （最长 600s），无需 GUI 层 watch，直接连接即可。
-            self.run_command(["printgpt"], kind="connect", label="读取分区表")
+            self.run_command(["printgpt"], kind="connect", label="读取分区表",
+                             timeout=self.CONNECT_TIMEOUT_S)
             return
         # COM 模式：preloader 握手窗口极短（~0.3s）且 COM 口号会漂移，
         # 先“武装监听”：等新 COM 口出现立即自动连接，人工刷新来不及。
@@ -691,7 +697,7 @@ class MainWindow(FluentWindow):
     def _start_connect(self, port):
         """用监听到的 COM 口发起连接（读分区表）。port_override 确保用检测到的口。"""
         self.run_command(["printgpt"], kind="connect", label="读取分区表",
-                         port_override=port)
+                         port_override=port, timeout=self.CONNECT_TIMEOUT_S)
 
     def abort(self):
         """停止当前操作。命令全走持久 server 会话，这里必须停掉 server 子进程。
@@ -891,7 +897,8 @@ class MainWindow(FluentWindow):
             pass
         return full
 
-    def run_command(self, args, kind, label, cb=None, port_override=None):
+    def run_command(self, args, kind, label, cb=None, port_override=None,
+                    timeout=None):
         if self.busy:
             self.append_log("[忙] 已有任务在运行\n")
             return
@@ -917,7 +924,8 @@ class MainWindow(FluentWindow):
 
         self._active_parser = self._srv_session.session
         self._srv_cb = cb
-        self._srv_session.submit(args, 14400)
+        timeout = self.COMMAND_TIMEOUT_S if timeout is None else timeout
+        self._srv_session.submit(args, timeout)
 
     def _render_progress(self, pct):
         """把当前步百分比渲染到进度条；多步序列时换算成整体进度。
@@ -1010,7 +1018,7 @@ class MainWindow(FluentWindow):
             self.append_log("[日志] 完整输出已存：%s\n" % log_path)
 
     # ---------------- 多步顺序执行（顺序刷写等）
-    def run_sequence(self, steps, label, done=None, timeout=14400, kind="write"):
+    def run_sequence(self, steps, label, done=None, timeout=None, kind="write"):
         """顺序执行多条 mtkclient 命令，每步完成后再启动下一步。
 
         steps:  [(args_list, step_label), ...]
@@ -1025,7 +1033,7 @@ class MainWindow(FluentWindow):
         self._seq_total = len(self._seq)   # 总步数，供整体进度换算
         self._seq_label = label
         self._seq_done = done
-        self._seq_timeout = timeout
+        self._seq_timeout = self.COMMAND_TIMEOUT_S if timeout is None else timeout
         self._seq_kind = kind
         self._seq_results = []
         self._seq_best_effort = False   # 当前步是否尽力而为（失败不中止序列）
@@ -1060,7 +1068,8 @@ class MainWindow(FluentWindow):
         seq_label = "%s %d/%d · %s" % (self._seq_label, self._seq_index,
                                        len(self._seq), step_label)
         self.append_log("[序列] → %s\n" % seq_label)
-        self.run_command(args, self._seq_kind, seq_label, cb=self._on_seq_step_done)
+        self.run_command(args, self._seq_kind, seq_label,
+                         cb=self._on_seq_step_done, timeout=self._seq_timeout)
 
     def _on_seq_step_done(self, rc, timed_out):
         step_label = self._seq[self._seq_index - 1][1] if self._seq else ""

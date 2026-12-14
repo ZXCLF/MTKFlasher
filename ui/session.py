@@ -52,6 +52,7 @@ RE_RESET = re.compile(r"Reset command was sent")
 RE_WAIT = re.compile(r"Waiting for PreLoader|Waiting for BootRom|VCOM")
 RE_POWEROFF = re.compile(r"Power off the phone")
 RE_ERROR = re.compile(r"\[LIB\]: (.+)$")
+MAX_RAW_LINES = 5000
 
 
 def clean(text):
@@ -174,6 +175,8 @@ class Session(object):
         if not raw.strip():
             return None
         self.raw_lines.append(raw)
+        if len(self.raw_lines) > MAX_RAW_LINES:
+            del self.raw_lines[:len(self.raw_lines) - MAX_RAW_LINES]
         s = raw.strip()
 
         # 进度百分比（上传/读写阶段）

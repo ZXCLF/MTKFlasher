@@ -40,6 +40,14 @@ def test_clean_keeps_normal_text():
     assert sess.clean("Device detected :)") == "Device detected :)"
 
 
+def test_raw_lines_are_bounded():
+    s = sess.Session()
+    for i in range(sess.MAX_RAW_LINES + 100):
+        s.feed("line %d\n" % i)
+    assert len(s.raw_lines) == sess.MAX_RAW_LINES
+    assert s.raw_lines[-1] == "line %d" % (sess.MAX_RAW_LINES + 99)
+
+
 # ---------------- 设备字段解析（真实日志行）----------------
 
 def test_chip_parsed():
