@@ -28,6 +28,8 @@ class UnixMTFile(MTIOBase):
         self.closed = False
 
     def close(self):
+        if self.closed:
+            return
         os.close(self.fd)
         self.closed = True
 

@@ -217,29 +217,32 @@ class Dumper:
                     else:
                         old_file = None
 
-                    ops = part['operations']
-                    tasks = []
-                    for op in ops:
-                        tasks.append(
-                            executor.submit(
-                                self.do_op,
-                                partition_name,
-                                op,
-                                out_file, old_file, bar
+                    try:
+                        ops = part['operations']
+                        tasks = []
+                        for op in ops:
+                            tasks.append(
+                                executor.submit(
+                                    self.do_op,
+                                    partition_name,
+                                    op,
+                                    out_file, old_file, bar
+                                )
                             )
-                        )
 
-                    dones, _ = wait_interruptible(tasks, return_when=futures.FIRST_EXCEPTION)
-                    for t in dones:
-                        e = t.exception(0)
-                        if e is not None:
-                            raise e
-
-                    out_file.close()
-                    if old_file is not None:
-                        old_file.close()
-                    if bar is not None:
-                        bar.close()
+                        dones, _ = wait_interruptible(tasks, return_when=futures.FIRST_EXCEPTION)
+                        for t in dones:
+                            e = t.exception(0)
+                            if e is not None:
+                                raise e
+                    finally:
+                        # 失败/取消时也必须释放句柄，否则 Windows 下文件被占，
+                        # 重试与临时目录清理都会失败。
+                        out_file.close()
+                        if old_file is not None:
+                            old_file.close()
+                        if bar is not None:
+                            bar.close()
                 except KeyboardInterrupt:
                     try:
                         bar.close()
@@ -259,12 +262,16 @@ class Dumper:
         fp = self.base_off
         buffer = self.payloadfile.read(fp, head_len)
         fp += head_len
-        assert len(buffer) == head_len
+        if len(buffer) != head_len:
+            raise ValueError("payload header truncated")
         magic = buffer[:4]
-        assert magic == b"CrAU"
+        if magic != b"CrAU":
+            raise ValueError("not an Android OTA payload (bad magic)")
 
         file_format_version = u64(buffer[4:12])
-        assert file_format_version == 2
+        if file_format_version != 2:
+            raise ValueError("unsupported payload format version %d"
+                             % file_format_version)
 
         manifest_size = u64(buffer[12:20])
 
@@ -290,56 +297,78 @@ class Dumper:
 
         data = self.payloadfile.read(self.base_off + offset, length)
 
-        if op.data_sha256_hash:
-            assert hashlib.sha256(data).digest() == op.data_sha256_hash, 'operation data hash mismatch'
+        # 显式校验：assert 在 python -O 下会被整段移除，刷入的镜像就不再校验。
+        if op.data_sha256_hash and \
+                hashlib.sha256(data).digest() != op.data_sha256_hash:
+            raise ValueError("operation data hash mismatch")
 
         if op.type == InstallOperation.REPLACE_XZ:
             dec = lzma.LZMADecompressor()
             data = dec.decompress(data)
-            assert op.dst_extents[0].num_blocks * self.block_size == len(data)
-            out_file.write(op.dst_extents[0].start_block * self.block_size, data)
+            self._write_extents(out_file, op.dst_extents, data)
         elif op.type == InstallOperation.REPLACE_BZ:
             dec = bz2.BZ2Decompressor()
             data = dec.decompress(data)
-            assert op.dst_extents[0].num_blocks * self.block_size == len(data)
-            out_file.write(op.dst_extents[0].start_block * self.block_size, data)
+            self._write_extents(out_file, op.dst_extents, data)
         elif op.type == InstallOperation.REPLACE:
-            out_file.write(op.dst_extents[0].start_block * self.block_size, data)
+            self._write_extents(out_file, op.dst_extents, data)
         elif op.type == InstallOperation.SOURCE_COPY:
             if not self.diff:
-                print("SOURCE_COPY supported only for differential OTA")
-                sys.exit(-2)
-            for ext in op.src_extents:
-                data = old_file.read(ext.start_block * self.block_size, ext.num_blocks * self.block_size)
-                out_file.write(op.dst_extents[0].start_block * self.block_size, data)
-        elif op.type in (InstallOperation.SOURCE_BSDIFF, InstallOperation.BROTLI_BSDIFF):
+                raise ValueError("SOURCE_COPY supported only for differential OTA")
+            src = b"".join(
+                old_file.read(ext.start_block * self.block_size,
+                              ext.num_blocks * self.block_size)
+                for ext in op.src_extents)
+            self._write_extents(out_file, op.dst_extents, src)
+        elif op.type in (InstallOperation.SOURCE_BSDIFF,
+                         InstallOperation.BROTLI_BSDIFF):
             if not self.diff:
-                print("SOURCE_BSDIFF supported only for differential OTA")
-                sys.exit(-3)
-            tmp_buff = io.BytesIO()
-            for ext in op.src_extents:
-                old_data = old_file.read(ext.start_block * self.block_size, ext.num_blocks * self.block_size)
-                tmp_buff.write(old_data)
-            tmp_buff.seek(0)
-            old_data = tmp_buff.read()
-            tmp_buff.seek(0)
-            tmp_buff.write(bsdiff4.core.patch(old_data, *bsdf2_read_patch(io.BytesIO(data))))
-            n = 0
-            tmp_buff.seek(0)
-            for ext in op.dst_extents:
-                tmp_buff.seek(n * self.block_size)
-                n += ext.num_blocks
-                data = tmp_buff.read(ext.num_blocks * self.block_size)
-                out_file.write(ext.start_block * self.block_size, data)
+                raise ValueError(
+                    "SOURCE_BSDIFF supported only for differential OTA")
+            old_data = b"".join(
+                old_file.read(ext.start_block * self.block_size,
+                              ext.num_blocks * self.block_size)
+                for ext in op.src_extents)
+            patched = bsdiff4.core.patch(
+                old_data, *bsdf2_read_patch(io.BytesIO(data)))
+            self._write_extents(out_file, op.dst_extents, patched)
         elif op.type == InstallOperation.ZERO:
             for ext in op.dst_extents:
-                out_file.write(ext.start_block * self.block_size, b"\x00" * ext.num_blocks * self.block_size)
+                self._write_zeros(out_file, ext.start_block * self.block_size,
+                                  ext.num_blocks * self.block_size)
         elif op.type == InstallOperation.ZSTD:
             data = ZSTD_uncompress(data)
-            assert op.dst_extents[0].num_blocks * self.block_size == len(data)
-            out_file.write(op.dst_extents[0].start_block * self.block_size, data)
+            self._write_extents(out_file, op.dst_extents, data)
         else:
             raise ValueError("Unsupported type = %d" % op.type)
+
+    def _write_extents(self, out_file, extents, data):
+        """把 data 按 extents 顺序写入（一个 op 可以覆盖多个 extent）。"""
+        pos = 0
+        for ext in extents:
+            n = ext.num_blocks * self.block_size
+            chunk = data[pos:pos + n]
+            if len(chunk) != n:
+                raise ValueError(
+                    "operation data shorter than dst extents (%d < %d)"
+                    % (len(chunk), n))
+            out_file.write(ext.start_block * self.block_size, chunk)
+            pos += n
+        if pos != len(data):
+            raise ValueError(
+                "operation data longer than dst extents (%d > %d)"
+                % (len(data), pos))
+
+    def _write_zeros(self, out_file, off, length):
+        """分块写零，避免 ZERO op 一次性申请整段内存。"""
+        block = b"\x00" * (1024 * 1024)
+        remain = length
+        pos = off
+        while remain > 0:
+            n = min(remain, len(block))
+            out_file.write(pos, block if n == len(block) else block[:n])
+            pos += n
+            remain -= n
 
     def do_op(self, partition_name, op, out_file, old_file, bar):
         #print('do op', partition_name, op)

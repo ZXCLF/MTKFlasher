@@ -25,3 +25,56 @@ def test_parse_headers():
         "Authorization": "Bearer x",
         "User-Agent": "test",
     }
+
+
+# ---------------- payload_dumper：多 extent 写入与分块写零 ----------------
+# 一个 InstallOperation 可以覆盖多个 dst_extent；旧实现只写 dst_extents[0]，
+# 多 extent 的镜像会静默丢数据。这里直接测写入辅助函数（不需要 payload 文件）。
+
+class _Ext(object):
+    def __init__(self, start, n):
+        self.start_block = start
+        self.num_blocks = n
+
+
+class _Out(object):
+    def __init__(self):
+        self.writes = []
+
+    def write(self, off, data):
+        self.writes.append((off, len(data)))
+
+
+def _dumper(block_size=512):
+    from payload_dumper.dumper import Dumper
+    d = object.__new__(Dumper)
+    d.block_size = block_size
+    return d
+
+
+def test_write_extents_writes_each_extent():
+    d = _dumper()
+    out = _Out()
+    d._write_extents(out, [_Ext(0, 1), _Ext(10, 2)],
+                     b"a" * 512 + b"b" * 1024)
+    assert out.writes == [(0, 512), (10 * 512, 1024)]
+
+
+def test_write_extents_rejects_short_data():
+    d = _dumper()
+    with pytest.raises(ValueError, match="shorter"):
+        d._write_extents(_Out(), [_Ext(0, 2)], b"a" * 512)
+
+
+def test_write_extents_rejects_extra_data():
+    d = _dumper()
+    with pytest.raises(ValueError, match="longer"):
+        d._write_extents(_Out(), [_Ext(0, 1)], b"a" * 1024)
+
+
+def test_write_zeros_is_chunked():
+    d = _dumper()
+    out = _Out()
+    d._write_zeros(out, 0, 3 * 1024 * 1024)
+    assert sum(n for _o, n in out.writes) == 3 * 1024 * 1024
+    assert len(out.writes) >= 3
