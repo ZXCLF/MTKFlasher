@@ -375,6 +375,13 @@ class MtkServerSession(QThread):
         self._current = None
         self.done.emit(rc, "".join(cur["text"]), timed_out)
 
+    def _flush_buffer(self):
+        """把 _buffer 里残留的文本吐出去（收尾时用，避免丢最后几行输出）。"""
+        if self._buffer:
+            text = self._buffer
+            self._buffer = ""
+            self._emit_text(text)
+
     def run(self):
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
@@ -460,6 +467,11 @@ class MtkServerSession(QThread):
                     self._kill_tree()
                     self._flush_current(-1, True)
                     break
+
+        # 收尾前把残留缓冲吐出去：进程退出/被强杀时最后一段输出往往没有
+        # marker（如 @@MTKFLASH_ERROR@@ 不在 RE_MTKFLASH 里，会一直留在
+        # _buffer 中），不 flush 就会丢掉最关键的失败原因。
+        self._flush_buffer()
 
         # 收尾：关 stdin 请求优雅退出，短暂等待后强杀。必须确保子进程被回收、
         # 本 QThread 尽快结束——否则 closeEvent 里的 wait 会超时，窗口销毁时
