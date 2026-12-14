@@ -601,7 +601,11 @@ class FlashPage(QWidget):
         return self._extract_worker is not None
 
     def shutdown(self):
-        """退出前取消解包并清理临时目录，返回 True 表示线程已结束。"""
+        """退出前取消解包，返回 True 表示线程已结束。
+
+        临时目录不在这里删：关窗时可能还有 mtkclient 正在按名写
+        _expand_dir 里的 raw 镜像，必须等 server 会话停止后再清理。
+        """
         self._closing = True
         w = self._extract_worker
         if w is not None:
@@ -609,11 +613,10 @@ class FlashPage(QWidget):
             if not w.wait(8000):
                 return False
             self._extract_worker = None
-        self._cleanup_temp()
         self._set_busy(False)
         return True
 
-    def _cleanup_temp(self):
+    def cleanup_temp(self):
         """删除 sparse 展开 / payload 解包临时目录。"""
         for attr in ("_expand_dir", "_payload_dir"):
             path = getattr(self, attr, None)

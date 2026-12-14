@@ -789,6 +789,13 @@ class MainWindow(FluentWindow):
                 except Exception:
                     pass
                 srv.wait(3000)
+        # 先停掉 server/子进程，再删 FlashPage 的临时 raw 镜像：
+        # 关窗时 mtkclient 可能正在写 _expand_dir 里的文件。
+        if srv is None or not srv.isRunning():
+            for page in pages:
+                cleanup = getattr(page, "cleanup_temp", None)
+                if cleanup is not None:
+                    cleanup()
         event.accept()
 
     # ---------------- 命令执行入口
