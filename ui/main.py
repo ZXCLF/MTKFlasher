@@ -407,9 +407,18 @@ class MainWindow(FluentWindow):
         概览/连接设置已移入"设备连接"页，常驻区只剩纤细状态条。
         日志面板放右侧（QSplitter 横向分屏），不挤占页面区垂直空间；
         可通过状态条"隐藏/显示日志"按钮折叠，折叠后页面区独占宽度。
+
+        右区通过"找直接包含 stackedWidget 的布局"定位，不再假设它是根布局的
+        itemAt(1)——qfluentwidgets 改版会让旧写法直接 AttributeError、窗口起不来。
+        找不到时保留默认布局并记日志（降级但可用）。
         """
         root = self.layout()
-        right = root.itemAt(1).layout()
+        right = self._layout_with_widget(root, self.stackedWidget)
+        if right is None:
+            self.splitter = None
+            self.append_log(
+                "[布局] 未找到页面区布局，跳过常驻区定制（使用默认布局）\n")
+            return
         right.removeWidget(self.stackedWidget)
 
         # 页面区包 SmoothScrollArea：内容超高时滚动，不压扁控件
@@ -441,9 +450,27 @@ class MainWindow(FluentWindow):
         # 日志默认收起，释放主界面空间（用户可点"显示日志"展开）
         self._set_log_open(False)
 
+    @staticmethod
+    def _layout_with_widget(root, widget):
+        """在布局树里找直接包含 widget 的布局；找不到返回 None。"""
+        stack = [root] if root is not None else []
+        while stack:
+            lay = stack.pop()
+            for i in range(lay.count()):
+                item = lay.itemAt(i)
+                if item is None:
+                    continue
+                if item.widget() is widget:
+                    return lay
+                if item.layout() is not None:
+                    stack.append(item.layout())
+        return None
+
     def _set_log_open(self, show):
         """按目标状态展开/收起日志面板（用 setSizes 控制宽度）。"""
         self._log_open = show
+        if getattr(self, "splitter", None) is None:
+            return
         self.log_panel.setVisible(True)   # 始终可见，靠宽度 0 折叠
         if show:
             self.splitter.setSizes([880, 300])
