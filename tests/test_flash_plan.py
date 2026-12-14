@@ -134,6 +134,27 @@ def test_preflight_rejects_missing_image():
     assert any("镜像不存在" in e for e in errors)
 
 
+def test_preflight_rejects_oversize_image(tmp_path):
+    # 引擎按分区 sectors 写、超出部分被 min(fsize, length) 截断 -> 必须硬拒绝
+    from ui.flash_plan import FlashItem
+    img = tmp_path / "boot.img"
+    img.write_bytes(b"x" * 0x2000)
+    it = FlashItem("boot", str(img), 0x1000, False, None, "", set())
+    it.selected = True
+    errors, _ = fp.preflight([it])
+    assert any("大于分区容量" in e for e in errors), errors
+
+
+def test_preflight_allows_image_equal_to_partition(tmp_path):
+    from ui.flash_plan import FlashItem
+    img = tmp_path / "boot.img"
+    img.write_bytes(b"x" * 0x1000)
+    it = FlashItem("boot", str(img), 0x1000, False, None, "", set())
+    it.selected = True
+    errors, _ = fp.preflight([it])
+    assert not any("大于分区容量" in e for e in errors), errors
+
+
 @needs_pkg
 def test_preflight_rejects_sparse_selected():
     from ui.flash_plan import FlashItem

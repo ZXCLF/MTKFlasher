@@ -375,10 +375,14 @@ def preflight(items, expanded=None, boot_sizes=None):
                     "%s 镜像（%d 字节）超过引导区容量（%d 字节），"
                     "裸写会溢出覆盖相邻存储，已拒绝刷写"
                     % (it.name, img_size, region_size))
-        # 镜像(展开后)大于分区：raw 镜像按实际字节数比；此处用镜像文件大小粗校
+        # 镜像(展开后)大于分区：引擎按设备 GPT 的分区 sectors 写，writeflash 里
+        # 是 length = min(fsize, length) —— 超出的部分会被静默截断。这是数据损坏，
+        # 必须当硬错误拒绝，而不是提示"请确认镜像正确"。
         if it.size and os.path.getsize(it.image) > it.size \
                 and (not it.sparse or it.name in expanded):
-            warnings.append("%s 镜像大于分区容量，请确认镜像正确" % it.name)
+            errors.append(
+                "%s 镜像（%d 字节）大于分区容量（%d 字节），超出部分会被静默截断，"
+                "已拒绝刷写" % (it.name, os.path.getsize(it.image), it.size))
         if it.danger:
             warnings.append("%s：%s" % (it.name, it.danger))
     return errors, warnings
