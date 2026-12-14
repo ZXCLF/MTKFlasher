@@ -547,6 +547,11 @@ class BackupPage(QWidget):
         # GPT，故裸写后紧随的按名刷即可生效。
         gpt_steps = []
         if not self.chk_rewrite_gpt.isChecked():
+            if not self._gpt_info:
+                notify_error(self, "无法恢复",
+                             "备份缺少可校验的 gpt/gpt.json，无法确认 GPT 备份"
+                             "完整性。\n请重新生成备份，或勾选「跳过恢复 GPT」。")
+                return
             bak_primary = os.path.join(d, "gpt", "primary.bin")
             if os.path.isfile(bak_primary) and backup.gpt_has_entries(bak_primary):
                 gpt_steps = [(["wo", "0x0", hex(os.path.getsize(bak_primary)),
