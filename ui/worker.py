@@ -1,17 +1,13 @@
 # -*- coding: utf-8 -*-
 """mtkclient 子进程封装（UI 2.0）。
 
-界面只和这里的两个 worker 类打交道。两者都把子进程的原始输出解析成结构化
-信号（用 session.Session 解析），对外接口对齐：
+界面只和 MtkServerSession 打交道。它把子进程的原始输出解析成结构化信号
+（用 session.Session 解析）：
     line      原始输出流（含 ANSI，界面层负责清洗显示）
     progress  解析出的百分比
     done      (returncode, 完整输出, 是否超时)
 
-MtkWorker（一次性进程）
-    每条命令起一个独立的 `mtk.py <cmd>` 子进程：connect/read/write/erase 等。
-    适合单发命令——握手一次、跑完即退，简单可靠、对 mtkclient 零改动。
-
-MtkServerSession（常驻 server，主力）
+MtkServerSession（常驻 server）
     起一个 `mtk.py server` 子进程，只做一次 connect + configure_da，之后每条
     命令通过 stdin（`cid\\t<args>`）复用同一 DA 会话。避免逐分区/逐步骤反复
     握手（握手慢且易卡死）。用 submit(args, timeout) 排队命令，子进程用
@@ -42,161 +38,6 @@ def build_command(args):
     return [sys.executable, config.MTK_PY] + list(args)
 
 
-class MtkWorker(QThread):
-    line = Signal(str)
-    progress = Signal(int)
-    device = Signal(dict)
-    step = Signal(dict)
-    partition = Signal(dict)
-    done = Signal(int, str, bool)
-
-    def __init__(self, args, kind="connect", timeout=600, parent=None):
-        super().__init__(parent)
-        self.args = list(args)
-        self.kind = kind
-        self.timeout = timeout
-        self._stop = False
-        self.proc = None
-        self.session = sess.Session(kind)
-
-    def stop(self):
-        self._stop = True
-
-    def _kill_tree(self):
-        proc = self.proc
-        if proc is None:
-            return
-        try:
-            if os.name == "nt":
-                subprocess.call(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                creationflags=config.CREATE_NO_WINDOW,
-                                startupinfo=config.STARTUPINFO)
-            else:
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                except Exception:
-                    proc.kill()
-        except Exception:
-            pass
-
-    def _dispatch(self, ev):
-        t = ev.get("type")
-        if t == "progress":
-            self.progress.emit(ev["value"])
-        elif t == "device":
-            self.device.emit({"field": ev["field"], "value": ev["value"]})
-        elif t in ("step", "waiting"):
-            st = self.session.step_map.get(ev.get("key"))
-            if st is not None:
-                # Step 用 __slots__，没有 __dict__，手动取字段
-                self.step.emit({"key": st.key, "title": st.title, "hint": st.hint,
-                                "status": st.status, "detail": st.detail})
-            else:
-                self.step.emit({"key": ev.get("key"), "status": "running", "detail": ""})
-        elif t == "partition":
-            self.partition.emit(ev)
-
-    def run(self):
-        env = os.environ.copy()
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONUTF8"] = "1"
-        env["PYTHONUNBUFFERED"] = "1"
-        config.ensure_dirs()
-        # 把子进程原始输出完整落盘，便于排查握手问题（界面日志滚动快，文件不丢）
-        self.log_path = os.path.join(
-            config.DIR_LOG, time.strftime("session_%Y%m%d_%H%M%S.log"))
-        try:
-            self._logf = open(self.log_path, "w", encoding="utf-8", buffering=1)
-            self._logf.write("$ %s\n" % " ".join(build_command(self.args)))
-        except Exception:
-            self._logf = None
-        try:
-            self.proc = subprocess.Popen(
-                build_command(self.args),
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
-                cwd=config.ROOT, env=env,
-                start_new_session=(os.name != "nt"),
-                creationflags=config.CREATE_NO_WINDOW,
-                startupinfo=config.STARTUPINFO,
-            )
-        except Exception as e:
-            self.done.emit(-1, "启动失败: %s" % e, False)
-            return
-
-        q = queue.Queue()
-
-        def reader():
-            try:
-                while True:
-                    b = self.proc.stdout.read(4096)
-                    if not b:
-                        break
-                    q.put(b)
-            except Exception:
-                pass
-            q.put(None)
-
-        threading.Thread(target=reader, daemon=True).start()
-        chunks = []
-        chunks_size = 0
-        deadline = time.time() + self.timeout
-        timed_out = False
-        while True:
-            try:
-                b = q.get(timeout=0.1)
-            except queue.Empty:
-                b = b""
-            if b is None:
-                break
-            if b:
-                s = b.decode("utf-8", "replace")
-                chunks.append(s)
-                chunks_size += len(s)
-                while chunks_size > MAX_COMMAND_TEXT and len(chunks) > 1:
-                    chunks_size -= len(chunks.pop(0))
-                self.line.emit(s)
-                if self._logf:
-                    try:
-                        self._logf.write(s)
-                    except Exception:
-                        pass
-                # 喂解析器，转发结构化事件。
-                # 关键：任何单个解析/派发异常都不能杀死本线程——上次 worker
-                # 线程因 Step.__dict__ 崩溃后无人再读子进程输出，UI 就"卡住"了。
-                try:
-                    for ev in self.session.feed(s):
-                        self._dispatch(ev)
-                except Exception:
-                    pass  # 解析失败不影响原始日志显示与底层流程
-            if self._stop:
-                break
-            if time.time() > deadline:
-                timed_out = True
-                break
-        if timed_out or self._stop:
-            self._kill_tree()
-        try:
-            self.proc.wait(timeout=5)
-        except Exception:
-            pass
-        rc = self.proc.returncode if self.proc.returncode is not None else -1
-        if timed_out:
-            rc = -1
-        self.session.finish(rc, timed_out)
-        if self._logf:
-            try:
-                self._logf.write("\n[exit %s%s]\n" % (rc, " 超时" if timed_out else ""))
-                self._logf.close()
-            except Exception:
-                pass
-        self.done.emit(rc, "".join(chunks), timed_out)
-
-    # ---------- 便捷：取解析结果
-    def result(self):
-        return self.session
-
-
 # marker 正则：@@MTKFLASH_(READY|FATAL|BEGIN|END)(payload)@@
 # ERROR 不在 alternation 里——它作为普通文本转发到日志，rc 由随后的 END 携带。
 RE_MTKFLASH = re.compile(r"@@MTKFLASH_(READY|FATAL|BEGIN|END|STORAGE)([^@]*)@@")
@@ -209,7 +50,7 @@ class MtkServerSession(QThread):
     之后每条命令通过 stdin 写入（`cid\\t<args>`），复用同一 DA 会话，
     避免每个分区/每步都重新握手（握手慢且易卡死）。
 
-    接口与 MtkWorker 对齐：line / progress / done(rc, text, timed_out)。
+    对外接口：line / progress / done(rc, text, timed_out)。
     用 submit(args, timeout) 排队命令；done 在该命令 END 时发出。
     """
 
@@ -267,9 +108,9 @@ class MtkServerSession(QThread):
     def _emit_text(self, text):
         if not text:
             return
-        # 落盘到日志文件（与 MtkWorker 的 reader 循环一致）。此前只 emit line
-        # 信号更新 GUI，日志文件只有 run() 写的 "$ ... server" 一行，排查问题时
-        # 没有任何命令输入输出可看。buffering=1 行缓冲，每行即刷。
+        # 落盘到日志文件。此前只 emit line 信号更新 GUI，日志文件只有 run() 写的
+        # "$ ... server" 一行，排查问题时没有任何命令输入输出可看。
+        # buffering=1 行缓冲，每行即刷。
         if getattr(self, "_logf", None):
             try:
                 self._logf.write(text)
@@ -288,8 +129,7 @@ class MtkServerSession(QThread):
                 self.progress.emit(int(mm[-1]))
             except Exception:
                 pass
-        # 喂结构化解析器，派发设备/分区事件（与 MtkWorker 对齐）。
-        # 任何单个解析异常都不能杀死本线程。
+        # 喂结构化解析器，派发设备/分区事件。任何单个解析异常都不能杀死本线程。
         try:
             for ev in self.session.feed(text):
                 self._dispatch(ev)

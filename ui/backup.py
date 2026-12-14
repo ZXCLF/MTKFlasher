@@ -114,15 +114,6 @@ def group_of(name):
     return "other"
 
 
-def is_critical(name):
-    return group_of(name) == "critical"
-
-
-def default_selected(name):
-    """默认勾选 critical + boot（救砖最需要的）。"""
-    return group_of(name) in ("critical", "boot")
-
-
 def is_recommended(name):
     """「选基带+引导链+一机一码」按钮的推荐集：三个语义分类的并集。
 
@@ -660,30 +651,3 @@ def match_target(manifest, target):
         errors.append("平台/芯片不一致")
     return errors
 
-
-def select_items(manifest, groups=None, names=None):
-    if names is not None:
-        wanted = set(names)
-        return [i for i in manifest.items if i.name in wanted]
-    if not groups:
-        return list(manifest.items)   # 不指定分组 = 全部
-    gs = set(groups)
-    return [i for i in manifest.items if i.group in gs]
-
-
-def restore_plan(manifest, directory, groups=None, names=None, target=None):
-    """生成恢复计划：先校验备份完整性，再校验目标匹配；任一不符直接抛错。"""
-    errors = verify_backup(manifest, directory)
-    if errors:
-        raise BackupError("备份文件校验失败：" + "；".join(errors))
-    if target:
-        errs = match_target(manifest, target)
-        if errs:
-            raise BackupError("与当前设备不匹配，已拒绝恢复：" + "；".join(errs))
-    items = select_items(manifest, groups, names)
-    if not items:
-        raise BackupError("没有选择任何恢复项")
-    return [{"name": i.name, "file": os.path.join(directory, i.file),
-             "size": i.size, "group": i.group,
-             "start_lba": i.start_lba, "size_bytes": i.size_bytes}
-            for i in items]

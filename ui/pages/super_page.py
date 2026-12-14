@@ -58,8 +58,8 @@ def _hsize(n):
 class SuperPackerWorker(QThread):
     """运行 oplus_super_packer.py 的本地子进程（不碰设备、不走 mtk server）。
 
-    复用 MtkWorker 的 Popen + reader 线程 + line/done 信号模式，但去掉 mtk session
-    解析——super 合成的输出是纯文本进度，直接进日志区即可。
+    复用 MtkServerSession 的 Popen + reader 线程 + line/done 信号模式，但去掉
+    mtk session 解析——super 合成的输出是纯文本进度，直接进日志区即可。
     """
 
     line = Signal(str)

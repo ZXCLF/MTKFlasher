@@ -38,14 +38,6 @@ def _hsize(n):
     return "%.2f GB" % n
 
 
-# 备份 GPT 区域占用的 LBA 数（与 mtk_gpt assemble_images 的默认一致：
-# back_reserved = entries_sectors + 1）。raw 写 SGPT 时用它定位盘尾偏移。
-def _back_reserved_lba(num_entries=128, sector_size=4096):
-    from mtk_gpt.gpt import ENTRY_SIZE
-    entries_sectors = -(-(num_entries * ENTRY_SIZE) // sector_size)
-    return entries_sectors + 1
-
-
 # mtkclient 连接时会打印存储探测信息，据此判定 UFS / EMMC 及扇区大小：
 #   UFS → "UFS Blocksize: 0x1000"（0x1000 = 4096）
 #   EMMC → "EMMC Boot1 Size: ..." / "EMMC USER Size: ..."（扇区固定 512）

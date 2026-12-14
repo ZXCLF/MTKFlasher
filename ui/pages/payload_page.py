@@ -127,7 +127,6 @@ class PayloadPage(QWidget):
         self._payload_source = ""   # 当前 payload 源（本地路径或 URL）
         self._headers = {}          # URL 模式的自定义请求头
         self._partitions = []     # scan 出的分区信息
-        self._last_files = []     # 最近一次解出的镜像
         self._filter_text = ""    # 当前搜索词（小写）；重建表格后重新应用，避免过滤丢失
         self._build()
 
@@ -426,7 +425,6 @@ class PayloadPage(QWidget):
         self._worker = None
         if self._closing:
             return
-        self._last_files = files
         if rc == 0:
             self.progress.setValue(100)
             self.lbl_status.setText("✓ %s\n输出目录：%s" % (message, self.in_out.text().strip()))

@@ -73,8 +73,7 @@ class MainWindow(FluentWindow):
         self.setMinimumSize(980, 640)
 
         self.sm = StateMachine()
-        self.worker = None
-        self._active_parser = None   # 当前活跃解析器（MtkWorker 或 server 会话的 sess.Session）
+        self._active_parser = None   # 当前活跃解析器（server 会话的 sess.Session）
         self._srv_session = None     # 持久 server 会话（懒创建）
         self._srv_cb = None
         self._srv_base_args = None   # 建会话时的 base_args 快照（检测参数变更）
@@ -770,13 +769,6 @@ class MainWindow(FluentWindow):
         if srv is not None and srv.isRunning():
             srv.stop()
             srv._kill_tree()      # 立即杀子进程，让线程快速收尾
-        # 兼容旧的 MtkWorker 路径（已停用，保留兜底）
-        if self.worker is not None:
-            self.worker.stop()
-            try:
-                self.worker._kill_tree()
-            except Exception:
-                pass
         # server 已杀，FlashPage 的 raw 临时文件不再被写；若还在 payload 解包
         # 则保留目录，等解包线程自己的 done 回调清理。
         flash = getattr(self, "tab_flash", None)
@@ -813,16 +805,6 @@ class MainWindow(FluentWindow):
                 event.ignore()
                 return
 
-        # 兼容旧的 MtkWorker 路径（已停用）
-        w = self.worker
-        if w is not None and w.isRunning():
-            w.stop()
-            if not w.wait(8000):
-                try:
-                    w._kill_tree()
-                except Exception:
-                    pass
-                w.wait(3000)
         # 停掉持久 server 会话（若有）：先杀子进程再等线程，避免
         # "QThread: Destroyed while thread is still running" 与遗留孤儿进程。
         # 注意：持久会话空闲时 isRunning() 也为 True（线程在等命令），所以
@@ -1069,19 +1051,8 @@ class MainWindow(FluentWindow):
         if device.get("model"):
             self.device_meta["model"] = device["model"]
 
-    def on_done(self, rc, timed_out, cb=None):
-        self.busy = False
-        self._after_command(rc, timed_out,
-                            parser=(self.worker.session if self.worker else None),
-                            log_path=(getattr(self.worker, "log_path", "")
-                                      if self.worker else ""))
-        self.worker = None
-        # 若本命令属于一个多步序列，通知控制器推进下一步
-        if cb is not None:
-            cb(rc, timed_out)
-
-    def _after_command(self, rc, timed_out, parser=None, log_path=""):
-        """命令收尾共用逻辑（MtkWorker 路径与 server 会话路径共用）。
+    def _after_command(self, rc, timed_out, parser=None):
+        """命令收尾逻辑（server 会话命令完成时调用）。
 
         parser: 当前活跃的 sess.Session 解析器（含 partition_meta/sector_size）。
         """
@@ -1118,9 +1089,6 @@ class MainWindow(FluentWindow):
         # 回填 GPT 页磁盘容量（来自 "Total disk size"，供生成 GPT 镜像用实际容量）
         if parser and parser.disk_size:
             self.tab_gpt.on_disk_detected(parser.disk_size)
-        # 提示日志文件位置（界面滚动快，文件里是完整原始输出）
-        if log_path:
-            self.append_log("[日志] 完整输出已存：%s\n" % log_path)
 
     # ---------------- 多步顺序执行（顺序刷写等）
     def run_sequence(self, steps, label, done=None, timeout=None, kind="write"):

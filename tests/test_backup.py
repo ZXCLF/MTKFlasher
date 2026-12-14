@@ -39,22 +39,6 @@ def test_group_of_slot_suffix_normalized():
     assert bk.group_of("boot_b") == "boot"
 
 
-# ---------------- is_critical / default_selected ----------------
-
-def test_is_critical():
-    assert bk.is_critical("nvram")
-    assert bk.is_critical("persist")
-    assert not bk.is_critical("userdata")
-    assert not bk.is_critical("boot_a")
-
-
-def test_default_selected_covers_critical_and_boot():
-    assert bk.default_selected("nvram")          # critical
-    assert bk.default_selected("boot_a")         # boot
-    assert not bk.default_selected("userdata")   # 用户数据默认不备
-    assert not bk.default_selected("system")     # system 默认不备
-
-
 # ---------------- factory reset ----------------
 
 @pytest.mark.parametrize("name", ["userdata", "userdata_b", "cache", "metadata"])
