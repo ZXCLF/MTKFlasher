@@ -4,20 +4,26 @@
 每个动作对应一条 mtk.py 子命令，复用 main.run_command 起子进程。
 危险/不可逆操作（如 crash）做二次确认。
 """
+import os
+
 from PySide6.QtWidgets import (
     QGridLayout, QHBoxLayout,
     QVBoxLayout, QWidget,
 )
 from ..fluent import PushButton, confirm, Card, BodyLabel, HintCard
 
-from .. import theme
+from .. import config
+
+
+FOOTER_PATH = os.path.join(config.DIR_READ, "footer.bin")
 
 
 # 动作定义：(标题, mtk.py 子命令, 说明, 是否危险)
 ACTIONS = [
     ("读取 Target Config", ["gettargetconfig"], "读取 SBC / DAA / SLA 等安全配置", False),
     ("读取设备日志", ["logs"], "获取设备侧日志输出", False),
-    ("读取 Crypto Footer", ["footer"], "读取 flash 加密 footer 信息", False),
+    ("读取 Crypto Footer", ["footer", FOOTER_PATH],
+     "读取 flash 加密 footer 信息，保存到 data/read/footer.bin", False),
     ("Dump BootROM", ["dumpbrom"], "尝试转存 BootROM（部分机型支持）", False),
     ("Dump Preloader", ["dumppreloader"], "尝试转存 Preloader", False),
     ("Crash Preloader", ["crash"], "强制让 preloader 崩溃以进入 BROM（高级调试用）", True),
@@ -148,6 +154,7 @@ class ToolsPage(QWidget):
                                  "「%s」是高级调试操作，可能使设备进入异常状态。\n"
                                  "确定要执行吗？" % title):
                 return
+        config.ensure_dirs()
         self.main.run_command(args, kind="connect", label=title)
 
     def _confirm(self, title, text):

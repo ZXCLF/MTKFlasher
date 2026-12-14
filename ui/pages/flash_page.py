@@ -405,12 +405,17 @@ class FlashPage(QWidget):
 
     def _set_all(self, on):
         self._populating = True
-        for r in range(self.table.rowCount()):
+        for r, it in enumerate(self._items):
+            if it.logical:
+                # 逻辑分区不能按名 w；即使“全选”也不能置为 selected，
+                # 否则 preflight 会因 image 为空而报“镜像不存在”。
+                it.selected = False
+                self.table.item(r, 0).setCheckState(Qt.Unchecked)
+                continue
+            it.selected = on
             self.table.item(r, 0).setCheckState(
                 Qt.Checked if on else Qt.Unchecked)
         self._populating = False
-        for it in self._items:
-            it.selected = on
         self._update_count()
 
     def _select_recommended(self):

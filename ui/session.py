@@ -25,7 +25,8 @@ RE_DA1 = re.compile(r"Uploading (?:xflash )?stage 1|Sending stage 1")
 RE_DA1OK = re.compile(r"DA Stage 1 successfully loaded|stage 1 was uploaded")
 RE_DA2 = re.compile(r"Uploading stage 2|Sending stage 2")
 RE_DA2OK = re.compile(r"Successfully (?:booted to|uploaded) stage 2|DA Stage 2 successfully")
-RE_SLA = re.compile(r"SLA (?:Signature|Key) was (?:not )?accepted")
+RE_SLA_OK = re.compile(r"SLA (?:Signature|Key) was accepted")
+RE_SLA_FAIL = re.compile(r"SLA (?:Signature|Key) was not accepted")
 
 # ---------------- GPT / 分区 ----------------
 RE_GPT = re.compile(r"GPT Table:")
@@ -245,7 +246,13 @@ class Session(object):
             self.progress = 100
             return {"type": "step", "key": "da2", "status": "ok"}
 
-        if RE_SLA.search(s):
+        if RE_SLA_FAIL.search(s):
+            self.failed = True
+            self._set("sla", "fail", "校验失败")
+            self.errors.append("SLA 校验失败")
+            return {"type": "error", "text": "SLA 校验失败"}
+
+        if RE_SLA_OK.search(s):
             self._set("sla", "ok", "校验通过")
             return {"type": "step", "key": "sla", "status": "ok"}
 

@@ -153,6 +153,14 @@ def test_da_fail_sets_failed():
     assert any("DA 加载失败" in e for e in s.errors)
 
 
+def test_sla_rejected_marks_fail():
+    s = sess.Session()
+    s.feed("SLA Signature was not accepted.\n")
+    assert s.failed
+    assert s.step_map["sla"].status == "fail"
+    assert any("SLA" in e for e in s.errors)
+
+
 def test_finish_nonzero_marks_fail():
     s = sess.Session()
     s._set("da2", "running")
