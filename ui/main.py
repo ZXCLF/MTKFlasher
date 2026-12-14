@@ -901,7 +901,7 @@ class MainWindow(FluentWindow):
         self._active_parser = srv.session
         srv.line.connect(self.append_log)
         srv.line.connect(self.tab_gpt.on_log_line)
-        srv.storage.connect(self.tab_gpt.on_storage_detected)   # DA 探测的存储类型回填
+        srv.storage.connect(self.on_storage)   # DA 探测的存储类型回填
         srv.boot_sizes.connect(self.on_boot_sizes)               # boot1/boot2 实际容量
         srv.progress.connect(self.on_progress)
         srv.device.connect(self.on_device)
@@ -1044,6 +1044,14 @@ class MainWindow(FluentWindow):
             self.device_meta["boot1_size"] = int(boot1)
         if boot2:
             self.device_meta["boot2_size"] = int(boot2)
+
+    def on_storage(self, flashtype, sector_size):
+        """DA 探测到的存储类型：记进 device_meta（scatter 解析要选对分区段），
+        并转给 GPT 页回填「存储类型」下拉框。"""
+        ft = (flashtype or "").lower()
+        if ft:
+            self.device_meta["flashtype"] = ft
+        self.tab_gpt.on_storage_detected(flashtype, sector_size)
 
     def _update_device_meta(self, parser):
         """合并解析到的设备元数据，保留 boot 区容量等异步字段。"""

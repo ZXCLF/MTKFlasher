@@ -310,11 +310,19 @@ class FlashPage(QWidget):
         if not os.path.isdir(pkg):
             notify_warning(self, "提示", "请先选择有效的固件包目录。")
             return
+        # scatter 按存储类型分段（HW_STORAGE_UFS / HW_STORAGE_EMMC）。写死 ufs
+        # 会让 eMMC 机型解析出空清单或错误分区；优先用 DA 探测到的类型。
+        detected = (self.main.device_meta.get("flashtype") or "").lower()
+        storage = detected if detected in ("ufs", "emmc") else "ufs"
+        if detected not in ("ufs", "emmc"):
+            self.main.append_log(
+                "[scatter] 未检测到存储类型，按 UFS 解析；eMMC 机型请先连接设备\n")
         try:
-            items, warns = fp.build_plan(pkg, "ufs")
+            items, warns = fp.build_plan(pkg, storage)
         except Exception as e:
             notify_error(self, "解析失败", "%s" % e)
             return
+        self.main.append_log("[scatter] 按 %s 分区段解析\n" % storage.upper())
         # 切回 scatter 来源：清掉可能残留的 payload 状态（两来源互斥）。
         self._payload_source = ""
         self._name_map = {}
