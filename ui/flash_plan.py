@@ -56,19 +56,35 @@ def find_scatter(pkg_dir: str):
     return None
 
 
-def find_image(pkg_dir: str, file_name: str):
+def _build_image_index(pkg_dir: str):
+    """一次性索引 IMAGES/（含子目录），避免每个分区都 os.walk。"""
+    images = os.path.join(pkg_dir, "IMAGES")
+    index = {}
+    if not os.path.isdir(images):
+        return index
+    for root, dirs, files in os.walk(images):
+        dirs.sort()
+        files.sort()
+        for name in files:
+            # 根目录优先；子目录同名只取排序后的第一个，保证结果可复现。
+            if name not in index or root == images:
+                index[name] = os.path.join(root, name)
+    return index
+
+
+def find_image(pkg_dir: str, file_name: str, index=None):
     """按 scatter 的 file_name 在 IMAGES/（含其子目录）定位实体镜像，返回绝对路径或 None。
 
     多数镜像直接在 IMAGES/ 根；少数（my_stock 等）在 IMAGES/ 子目录，故递归查找。
+    index 可由调用方预先构建，避免逐分区重复 os.walk。
     """
     images = os.path.join(pkg_dir, "IMAGES")
     direct = os.path.join(images, file_name)
     if os.path.isfile(direct):
         return direct
-    for root, _dirs, files in os.walk(images):
-        if file_name in files:
-            return os.path.join(root, file_name)
-    return None
+    if index is None:
+        index = _build_image_index(pkg_dir)
+    return index.get(file_name)
 
 
 def zip_has_payload(zip_path):
@@ -180,7 +196,7 @@ def _parttype_for(region: str):
     return None
 
 
-def _boot_region_items(pkg_dir, scatter_path):
+def _boot_region_items(pkg_dir, scatter_path, image_index=None):
     """从原始 scatter XML 取 boot 硬件区的 download 分区（preloader_a/b）。
 
     parse_scatter 只返回 pgpt 所在 user 区（UFS_LU2），会把 boot 区的 preloader
@@ -208,7 +224,8 @@ def _boot_region_items(pkg_dir, scatter_path):
             continue
         seen.add(name)
         fname = gt("file_name")
-        image = find_image(pkg_dir, fname) if fname and fname != "NONE" else None
+        image = find_image(pkg_dir, fname, index=image_index) \
+            if fname and fname != "NONE" else None
         if not image:
             continue
         cats = bk.category_names(name)
@@ -241,6 +258,7 @@ def build_plan(pkg_dir: str, storage: str = "ufs"):
     if not scatter_path:
         raise ValueError("固件包 IMAGES/ 下未找到 scatter 文件")
     images_dir = os.path.join(pkg_dir, "IMAGES")
+    image_index = _build_image_index(pkg_dir)
 
     ents = parse_scatter(scatter_path, storage)
     items = []
@@ -277,7 +295,7 @@ def build_plan(pkg_dir: str, storage: str = "ufs"):
             continue
         seen.add(name)
 
-        image = find_image(pkg_dir, e.file_name)
+        image = find_image(pkg_dir, e.file_name, index=image_index)
         if not image:
             warnings.append("%s 的镜像 %s 未在 IMAGES/ 找到，已跳过" % (name, e.file_name))
             continue
@@ -303,7 +321,7 @@ def build_plan(pkg_dir: str, storage: str = "ufs"):
                 "激活槽检测后选槽写入" % (name, e.region))
 
     # boot 硬件区（preloader_a/b）被 parse_scatter 过滤，单独补进来（默认不勾）
-    pre_items = _boot_region_items(pkg_dir, scatter_path)
+    pre_items = _boot_region_items(pkg_dir, scatter_path, image_index)
     for it in pre_items:
         if it.name in seen:
             continue

@@ -171,6 +171,20 @@ def test_preflight_uses_da_boot_size(tmp_path):
     assert not any("引导区" in e for e in errors), errors
 
 
+def test_image_index_prefers_root_and_is_deterministic(tmp_path):
+    images = tmp_path / "IMAGES"
+    images.mkdir()
+    (images / "boot.img").write_bytes(b"root")
+    sub = images / "sub"
+    sub.mkdir()
+    (sub / "boot.img").write_bytes(b"sub")
+    (sub / "vendor.img").write_bytes(b"vendor")
+
+    index = fp._build_image_index(str(tmp_path))
+    assert index["boot.img"] == str(images / "boot.img")
+    assert index["vendor.img"] == str(sub / "vendor.img")
+
+
 @needs_pkg
 def test_preflight_unselected_items_ignored():
     from ui.flash_plan import FlashItem

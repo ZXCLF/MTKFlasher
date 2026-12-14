@@ -123,6 +123,7 @@ def open_extractor(source, out_dir, names, workers, progress_cb=None, headers=No
     """
     validate_partition_names(names)
     os.makedirs(out_dir, exist_ok=True)
+    workers = max(1, min(int(workers or 1), max(1, os.cpu_count() or 1)))
     f = _open_source(source, headers)
     try:
         return Dumper(

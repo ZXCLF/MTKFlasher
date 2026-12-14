@@ -96,6 +96,23 @@ class PayloadWorker(QThread):
             self.done.emit(-1, str(e), [])
 
 
+class PayloadScanWorker(QThread):
+    """后台解析 payload 分区表，避免 URL/大 ZIP 阻塞 GUI。"""
+
+    done = Signal(object, str)   # (parts 或 None, 错误文本)
+
+    def __init__(self, source, headers=None, parent=None):
+        super().__init__(parent)
+        self.source = source
+        self.headers = headers or {}
+
+    def run(self):
+        try:
+            self.done.emit(pl.scan(self.source, headers=self.headers), "")
+        except Exception as e:
+            self.done.emit(None, str(e))
+
+
 class PayloadPage(QWidget):
     """payload 解包页：进程内调 payload_dumper 解出分区镜像（带真进度条）。"""
 
@@ -103,7 +120,10 @@ class PayloadPage(QWidget):
         super().__init__()
         self.main = main
         self._worker = None
+        self._scan_worker = None
         self._closing = False
+        self._scan_source = ""
+        self._scan_headers = {}
         self._payload_source = ""   # 当前 payload 源（本地路径或 URL）
         self._headers = {}          # URL 模式的自定义请求头
         self._partitions = []     # scan 出的分区信息
@@ -173,9 +193,9 @@ class PayloadPage(QWidget):
         self.chk_all = CheckBox("全选")
         self.chk_all.stateChanged.connect(self._toggle_all)
         bar.addWidget(self.chk_all)
-        b_scan = PushButton("解析分区表")
-        b_scan.clicked.connect(self._scan)
-        bar.addWidget(b_scan)
+        self.btn_scan = PushButton("解析分区表")
+        self.btn_scan.clicked.connect(self._scan)
+        bar.addWidget(self.btn_scan)
         g.addLayout(bar)
         v.addWidget(gin)
 
@@ -260,17 +280,38 @@ class PayloadPage(QWidget):
         if not got:
             return
         source, headers = got
-        try:
-            parts = pl.scan(source, headers=headers)
-        except pl.PayloadError as e:
-            notify_error(self, "解析失败", str(e))
-            self.lbl_status.setText("解析失败：%s" % e)
+        if self._worker is not None:
+            notify_warning(self, "提示", "正在解包，暂不能重新解析。")
+            return
+        if self._scan_worker is not None:
+            notify_warning(self, "提示", "已有解析任务在运行。")
+            return
+        self._scan_source = source
+        self._scan_headers = headers
+        self.btn_scan.setEnabled(False)
+        self.btn_extract.setEnabled(False)
+        self.lbl_status.setText("正在解析 payload…")
+        self._scan_worker = PayloadScanWorker(source, headers, self)
+        self._scan_worker.done.connect(self._on_scan_done)
+        self._scan_worker.start()
+
+    def _on_scan_done(self, parts, error):
+        self._scan_worker = None
+        self.btn_scan.setEnabled(True)
+        if self._closing:
+            return
+        if error:
+            notify_error(self, "解析失败", error)
+            self.lbl_status.setText("解析失败：%s" % error)
+            self.btn_extract.setEnabled(bool(self._payload_source))
             return
         if not parts:
             notify_warning(self, "提示", "payload 里没有解析到分区。")
+            self.btn_extract.setEnabled(bool(self._payload_source))
             return
+        source = self._scan_source
         self._payload_source = source
-        self._headers = headers
+        self._headers = self._scan_headers
         self._partitions = parts
         self.table.setRowCount(0)
         for p in parts:
@@ -327,6 +368,9 @@ class PayloadPage(QWidget):
     # ---------------- 解包
     def _start_extract(self):
         self._closing = False
+        if self._scan_worker is not None:
+            notify_warning(self, "提示", "正在解析 payload，请稍候。")
+            return
         if self._worker is not None:
             notify_warning(self, "提示", "已有解包任务在运行。")
             return
@@ -339,9 +383,10 @@ class PayloadPage(QWidget):
             return
         out_dir = self.in_out.text().strip() or DEFAULT_OUT
         try:
-            workers = max(1, int(self.in_workers.text().strip() or 1))
+            workers = int(self.in_workers.text().strip() or 1)
         except ValueError:
             workers = 1
+        workers = max(1, min(workers, max(1, os.cpu_count() or 1)))
 
         src_label = self._payload_source if pl.is_url(self._payload_source) \
             else os.path.basename(self._payload_source)
@@ -402,7 +447,7 @@ class PayloadPage(QWidget):
 
     def is_busy(self):
         """是否有解包任务在跑（供主窗口关闭前判断）。"""
-        return self._worker is not None
+        return self._worker is not None or self._scan_worker is not None
 
     def shutdown(self):
         """退出前取消解包，返回 True 表示线程已结束。
@@ -411,6 +456,11 @@ class PayloadPage(QWidget):
         超过等待时间就返回 False，让 closeEvent 取消关闭，避免强杀线程。
         """
         self._closing = True
+        sw = self._scan_worker
+        if sw is not None:
+            if not sw.wait(5000):
+                return False
+            self._scan_worker = None
         w = self._worker
         if w is None:
             return True
@@ -423,6 +473,7 @@ class PayloadPage(QWidget):
 
     def _set_busy(self, busy):
         self.btn_extract.setEnabled(not busy and bool(self._payload_source))
+        self.btn_scan.setEnabled(not busy)
         self.btn_abort.setEnabled(busy)
 
     def set_enabled(self, allowed):
