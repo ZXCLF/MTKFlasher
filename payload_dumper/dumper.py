@@ -11,7 +11,6 @@ from zstd import ZSTD_uncompress
 from concurrent.futures import ThreadPoolExecutor
 from concurrent import futures
 from multiprocessing import cpu_count
-from functools import partial
 import signal
 import threading
 
@@ -24,7 +23,7 @@ from . import mtio
 from . import update_metadata_pb2 as um
 from .update_metadata_pb2 import InstallOperation
 from .ziputil import get_zip_stored_entry_offset
-from .future_util import CombinedFuture, wait_interruptible
+from .future_util import wait_interruptible
 
 
 _RE_PART_NAME = re.compile(r"^[A-Za-z0-9._-]+$")

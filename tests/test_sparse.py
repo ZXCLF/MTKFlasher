@@ -5,7 +5,6 @@ expand() 支持四种 chunk（RAW/FILL/DONT_CARE/CRC32）与多种错误分支�
 用构造的字节级 sparse 镜像逐个覆盖。is_sparse 用真实 super.img + 伪文件验证。
 sparse.py 不碰设备、不碰 Qt。展开结果错 = 刷进分区的是元数据而非数据。
 """
-import os
 import struct
 
 import pytest

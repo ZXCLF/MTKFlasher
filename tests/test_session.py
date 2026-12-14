@@ -8,8 +8,6 @@ session.py 不碰设备、不碰 Qt，可完全离线测试。
 """
 import os
 
-import pytest
-
 from ui import session as sess
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "server.log")

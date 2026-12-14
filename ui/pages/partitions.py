@@ -5,7 +5,7 @@
 """
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView,
+    QAbstractItemView, QHeaderView,
     QTableWidgetItem, QVBoxLayout, QWidget, QDialog,
 )
 from ..fluent import (
@@ -13,7 +13,6 @@ from ..fluent import (
     confirm, notify_warning, notify_error, notify_success, FlowLayout, BodyLabel,
 )
 import os
-import tempfile
 
 from .. import config, theme
 from .. import backup as bk

@@ -15,11 +15,11 @@ import sys
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QFont
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QGridLayout, QHBoxLayout,
+    QAbstractItemView, QGridLayout, QHBoxLayout,
     QWidget,
-    QVBoxLayout, QFrame, QSizePolicy, QSplitter, QHeaderView,
+    QVBoxLayout, QSizePolicy, QSplitter, QHeaderView,
 )
 from PySide6.QtWidgets import (  # noqa: F401  (表格项仍用原生)
     QTableWidgetItem,
@@ -29,8 +29,8 @@ from . import config, theme
 from .fluent import (
     PushButton, PrimaryPushButton, ComboBox, ProgressBar, confirm,
     FluentWindow, FluentIcon, Card, FlowLayout,
-    TransparentPushButton, SmoothScrollArea, TreeWidget, HintCard,
-    BodyLabel, CaptionLabel, TableWidget, setStyleSheet, transparent_scroll,
+    TransparentPushButton, SmoothScrollArea, HintCard,
+    BodyLabel, CaptionLabel, TableWidget, transparent_scroll,
     PlainTextEdit, CheckBox, ToolTipFilter, ToolTipPosition,
 )
 from .state import AppState, StateMachine

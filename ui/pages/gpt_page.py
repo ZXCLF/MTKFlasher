@@ -15,8 +15,8 @@ import re
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView,
-    QTableWidgetItem, QVBoxLayout, QWidget, QFrame,
+    QAbstractItemView, QHBoxLayout, QHeaderView,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from ..fluent import (
     PushButton, PrimaryPushButton, ComboBox, LineEdit, RadioButton, TableWidget,

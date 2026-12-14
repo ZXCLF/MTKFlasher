@@ -7,8 +7,7 @@
 import os
 
 from PySide6.QtWidgets import (
-    QGridLayout, QHBoxLayout,
-    QVBoxLayout, QWidget,
+    QGridLayout, QVBoxLayout, QWidget,
 )
 from ..fluent import PushButton, confirm, Card, BodyLabel, HintCard
 
