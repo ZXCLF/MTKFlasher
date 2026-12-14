@@ -160,13 +160,40 @@ def read_existing_entries(pgpt_path: str, sector_size: int):
     by reading a PGPT.img (mbr + header @ sector1 + entries @ sector2+)."""
     data = Path(pgpt_path).read_bytes()
     header_off = sector_size
+    if len(data) < header_off + GPT_HEADER_SIZE:
+        raise ValueError("PGPT image is too small for a GPT header")
     hdr = data[header_off:header_off + GPT_HEADER_SIZE]
     if hdr[0:8] != GPT_SIGNATURE:
         raise ValueError("No 'EFI PART' signature found at expected header offset; "
                           "try a different --sector-size")
+    header_size = struct.unpack_from("<I", hdr, 12)[0]
+    if header_size < GPT_HEADER_SIZE or header_size > sector_size:
+        raise ValueError("Invalid GPT header size: %d" % header_size)
+    if len(data) < header_off + header_size:
+        raise ValueError("PGPT image is truncated inside the GPT header")
+    stored_header_crc = struct.unpack_from("<I", hdr, 16)[0]
+    check = bytearray(data[header_off:header_off + header_size])
+    check[16:20] = b"\x00" * 4
+    if zlib.crc32(check) & 0xFFFFFFFF != stored_header_crc:
+        raise ValueError("GPT header CRC mismatch; PGPT.img is corrupted")
+
     entries_lba = struct.unpack_from("<Q", hdr, 72)[0]
     num_entries = struct.unpack_from("<I", hdr, 80)[0]
+    entry_size = struct.unpack_from("<I", hdr, 84)[0]
+    if entries_lba == 0:
+        raise ValueError("Invalid GPT entries LBA: 0")
+    if entry_size != ENTRY_SIZE:
+        raise ValueError("Unsupported GPT entry size: %d" % entry_size)
+    if num_entries <= 0 or num_entries > 1024:
+        raise ValueError("Invalid GPT entry count: %d" % num_entries)
     entries_off = entries_lba * sector_size
+    entries_len = num_entries * ENTRY_SIZE
+    if entries_off + entries_len > len(data):
+        raise ValueError("PGPT image is truncated inside the partition entries")
+    stored_entries_crc = struct.unpack_from("<I", hdr, 88)[0]
+    if zlib.crc32(data[entries_off:entries_off + entries_len]) & 0xFFFFFFFF \
+            != stored_entries_crc:
+        raise ValueError("GPT partition entries CRC mismatch; PGPT.img is corrupted")
 
     result = {}
     for i in range(num_entries):

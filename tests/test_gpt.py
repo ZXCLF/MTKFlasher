@@ -126,6 +126,41 @@ def test_read_existing_entries_bad_signature_raises(tmp_path):
         gpt.read_existing_entries(str(bad), SECTOR)
 
 
+def test_read_existing_entries_rejects_bad_header_crc(tmp_path):
+    pgpt, _ = gpt.generate_gpt_images(_parts("boot_a"), DISK, SECTOR)
+    data = bytearray(pgpt)
+    data[SECTOR + 20] ^= 0xFF                    # 改 header reserved 字节
+    img = tmp_path / "bad_crc.img"
+    img.write_bytes(data)
+
+    with pytest.raises(ValueError, match="header CRC"):
+        gpt.read_existing_entries(str(img), SECTOR)
+
+
+def test_read_existing_entries_rejects_absurd_entry_count(tmp_path):
+    pgpt, _ = gpt.generate_gpt_images(_parts("boot_a"), DISK, SECTOR)
+    data = bytearray(pgpt)
+    struct.pack_into("<I", data, SECTOR + 80, 0xFFFFFFFF)
+    hdr = bytearray(data[SECTOR:SECTOR + gpt.GPT_HEADER_SIZE])
+    hdr[16:20] = b"\x00" * 4
+    struct.pack_into("<I", data, SECTOR + 16,
+                     zlib.crc32(bytes(hdr)) & 0xFFFFFFFF)
+    img = tmp_path / "huge_entries.img"
+    img.write_bytes(data)
+
+    with pytest.raises(ValueError, match="entry count"):
+        gpt.read_existing_entries(str(img), SECTOR)
+
+
+def test_read_existing_entries_rejects_truncated_entries(tmp_path):
+    pgpt, _ = gpt.generate_gpt_images(_parts("boot_a"), DISK, SECTOR)
+    img = tmp_path / "truncated.img"
+    img.write_bytes(pgpt[:SECTOR + gpt.GPT_HEADER_SIZE])
+
+    with pytest.raises(ValueError, match="truncated"):
+        gpt.read_existing_entries(str(img), SECTOR)
+
+
 # ---------------- protective MBR ----------------
 
 def test_protective_mbr_boot_signature():

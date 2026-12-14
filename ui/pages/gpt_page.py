@@ -161,6 +161,7 @@ class GptPage(QWidget):
         r2.addWidget(BodyLabel("存储类型"))
         self.cmb_storage = ComboBox()
         self.cmb_storage.addItems(["ufs", "emmc"])
+        self.cmb_storage.currentIndexChanged.connect(self._on_storage_changed)
         self.cmb_storage.setFixedHeight(32)
         r2.addWidget(self.cmb_storage, 1)
         r2.addWidget(BodyLabel("磁盘容量"))
@@ -315,7 +316,7 @@ class GptPage(QWidget):
             notify_warning(self, "提示", "Patch 需要 scatter XML，请先在上方选择并生成。")
             return
         storage = self.cmb_storage.currentText().strip().lower()
-        sector = 4096 if storage == "ufs" else 512
+        sector = self._sector
         try:
             from mtk_gpt.cli import parse_size
             disk_bytes = parse_size(self.in_disk.text())
@@ -436,6 +437,10 @@ class GptPage(QWidget):
         self._det_storage = storage.lower()
         self._update_detect_label()
 
+    def _on_storage_changed(self, _index):
+        """手选存储类型时同步扇区，避免 4096/512 与下拉框不一致。"""
+        self._sector = 4096 if self.cmb_storage.currentText() == "ufs" else 512
+
     def on_log_line(self, text):
         """从 mtkclient 日志行判定 UFS/EMMC 并回填存储类型 + 扇区大小。
 
@@ -499,7 +504,7 @@ class GptPage(QWidget):
         except Exception as e:
             notify_warning(self, "提示", "磁盘容量无法解析：%s" % e)
             return
-        sector = 4096 if storage == "ufs" else 512
+        sector = self._sector
 
         try:
             ents = parse_scatter(xml, storage)
@@ -596,6 +601,13 @@ class GptPage(QWidget):
             confirm_text += "该操作不可撤销，写错会导致设备无法启动。\n\n确定继续？"
         else:
             # raw 恢复：先写 PGPT 到 user 区起始(0x0)恢复可读 GPT，再按名字补 SGPT
+            if not os.path.isfile(pgpt) or not os.path.isfile(sgpt):
+                notify_warning(
+                    self, "缺少 GPT 镜像",
+                    "按地址模式需要 PGPT.img 和 SGPT.img：\n%s\n%s\n\n"
+                    "请先生成镜像，或在「已有 PGPT.img」选择要刷入的镜像。"
+                    % (pgpt, sgpt))
+                return
             parttype = "lu2" if self.cmb_storage.currentText() == "ufs" else "user"
             steps = [
                 (["wo", "0x0", hex(os.path.getsize(pgpt)), pgpt,
