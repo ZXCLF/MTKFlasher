@@ -21,6 +21,7 @@ import os
 import queue
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -71,7 +72,10 @@ class MtkWorker(QThread):
                                 creationflags=config.CREATE_NO_WINDOW,
                                 startupinfo=config.STARTUPINFO)
             else:
-                proc.kill()
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except Exception:
+                    proc.kill()
         except Exception:
             pass
 
@@ -111,6 +115,7 @@ class MtkWorker(QThread):
                 build_command(self.args),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
                 cwd=config.ROOT, env=env,
+                start_new_session=(os.name != "nt"),
                 creationflags=config.CREATE_NO_WINDOW,
                 startupinfo=config.STARTUPINFO,
             )
@@ -247,7 +252,10 @@ class MtkServerSession(QThread):
                                 creationflags=config.CREATE_NO_WINDOW,
                                 startupinfo=config.STARTUPINFO)
             else:
-                proc.kill()
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except Exception:
+                    proc.kill()
         except Exception:
             pass
 
@@ -375,6 +383,7 @@ class MtkServerSession(QThread):
                 build_command(self.base_args + ["server"]),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 bufsize=0, cwd=config.ROOT, env=env,
+                start_new_session=(os.name != "nt"),
                 creationflags=config.CREATE_NO_WINDOW, startupinfo=config.STARTUPINFO,
             )
         except Exception as e:

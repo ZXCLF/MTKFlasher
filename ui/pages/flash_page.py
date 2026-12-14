@@ -467,18 +467,24 @@ class FlashPage(QWidget):
             if not confirm(self, "展开 sparse 镜像",
                            "所选含 %d 个 sparse 镜像，需先展开成 raw（占用临时磁盘空间）"
                            "再刷写。确定继续？" % len(sparse_items)):
+                self.cleanup_temp()
                 return
             try:
                 expand_map = self._expand_sparse(sparse_items)
             except Exception as e:
+                self.cleanup_temp()
                 notify_error(self, "sparse 展开失败", "%s" % e)
                 return
 
-        errors, warns = fp.preflight(self._items, expanded=expand_map)
+        errors, warns = fp.preflight(self._items, expanded=expand_map,
+                                     boot_sizes=self.main.device_meta)
         # 只关心勾选项的 preflight 结果（build_commands 也只取勾选项）
         if errors:
+            self.cleanup_temp()
             notify_error(self, "preflight 未通过", "\n".join(errors))
             return
+        for w in warns:
+            self.main.append_log("[preflight] %s\n" % w)
 
         names = [it.name for it in sel]
         danger = [it.name for it in sel if it.danger]
@@ -488,13 +494,16 @@ class FlashPage(QWidget):
             msg += "含危险分区：%s（不可恢复）\n\n" % "、".join(danger)
         msg += "该操作会覆盖设备分区数据，不可撤销。确定继续？"
         if not confirm(self, "确认刷写固件包", msg):
+            self.cleanup_temp()
             return
 
         steps = fp.build_commands(self._items, expand_map=expand_map)
         if not steps:
             notify_warning(self, "提示", "没有可刷写的分区。")
+            self.cleanup_temp()
             return
-        self.main.run_sequence(steps, "scatter 刷写固件包", kind="write")
+        self.main.run_sequence(steps, "scatter 刷写固件包", kind="write",
+                               done=self._on_flash_done)
 
     def _expand_sparse(self, sparse_items):
         """把 sparse 镜像串行展开到临时目录（避免并发放大磁盘峰值），返回 {分区名: raw路径}。"""
@@ -644,6 +653,7 @@ class FlashPage(QWidget):
             return
         if rc != 0:
             self._set_busy(False)
+            self.cleanup_temp()
             self.lbl_status.setText("解包失败：%s" % message)
             if message != "已中止":
                 notify_error(self, "解包失败", message)
@@ -664,6 +674,7 @@ class FlashPage(QWidget):
             it.sparse = sparse.is_sparse(p)   # payload 解出的可能是 sparse
         if missing:
             self._set_busy(False)
+            self.cleanup_temp()
             notify_error(self, "解包不完整", "以下分区未解出：%s" % "、".join(missing))
             return
         self.main.append_log("[payload] 解出 %d 个镜像，开始刷写\n" % len(files))
@@ -679,19 +690,25 @@ class FlashPage(QWidget):
                            "所选含 %d 个 sparse 镜像，需先展开成 raw（占用临时磁盘空间）"
                            "再刷写。确定继续？" % len(sparse_items)):
                 self._set_busy(False)
+                self.cleanup_temp()
                 return
             try:
                 expand_map = self._expand_sparse(sparse_items)
             except Exception as e:
                 notify_error(self, "sparse 展开失败", "%s" % e)
                 self._set_busy(False)
+                self.cleanup_temp()
                 return
 
-        errors, warns = fp.preflight(self._items, expanded=expand_map)
+        errors, warns = fp.preflight(self._items, expanded=expand_map,
+                                     boot_sizes=self.main.device_meta)
         if errors:
             notify_error(self, "preflight 未通过", "\n".join(errors))
             self._set_busy(False)
+            self.cleanup_temp()
             return
+        for w in warns:
+            self.main.append_log("[preflight] %s\n" % w)
 
         names = [it.name for it in sel]
         danger = [it.name for it in sel if it.danger]
@@ -709,6 +726,7 @@ class FlashPage(QWidget):
         msg += "该操作会覆盖设备分区数据，不可撤销。确定继续？"
         if not confirm(self, "确认刷写固件包", msg):
             self._set_busy(False)
+            self.cleanup_temp()
             return
 
         steps = fp.build_commands(self._items, expand_map=expand_map,
@@ -716,10 +734,16 @@ class FlashPage(QWidget):
         if not steps:
             notify_warning(self, "提示", "没有可刷写的分区。")
             self._set_busy(False)
+            self.cleanup_temp()
             return
         self.lbl_status.setText("已提交刷写：%d 个分区。" % len(steps))
         self._set_busy(False)
-        self.main.run_sequence(steps, label, kind="write")
+        self.main.run_sequence(steps, label, kind="write",
+                               done=self._on_flash_done)
+
+    def _on_flash_done(self, _results):
+        """序列结束（成功/失败）后清理临时展开镜像。"""
+        self.cleanup_temp()
 
     def set_enabled(self, allowed):
         """连接状态变化时由主窗口统一调用：仅刷写按钮需要设备在线（write 权限）。"""

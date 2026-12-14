@@ -4,6 +4,7 @@ import io
 import json
 import lzma
 import os
+import re
 import struct
 import sys
 from zstd import ZSTD_uncompress
@@ -24,6 +25,16 @@ from . import update_metadata_pb2 as um
 from .update_metadata_pb2 import InstallOperation
 from .ziputil import get_zip_stored_entry_offset
 from .future_util import CombinedFuture, wait_interruptible
+
+
+_RE_PART_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _safe_partition_name(name):
+    name = str(name or "")
+    if name in (".", "..") or _RE_PART_NAME.fullmatch(name) is None:
+        raise ValueError("unsafe partition name: %r" % name)
+    return name
 
 
 def u32(x):
@@ -198,10 +209,11 @@ class Dumper:
                             unit="ops",
                         )
 
-                    out_file = mtio.MTFile("%s/%s.img" % (self.out, partition_name), "w")
+                    safe_name = _safe_partition_name(partition_name)
+                    out_file = mtio.MTFile("%s/%s.img" % (self.out, safe_name), "w")
 
                     if self.diff:
-                        old_file = mtio.MTFile("%s/%s.img" % (self.old, partition_name), "rb")
+                        old_file = mtio.MTFile("%s/%s.img" % (self.old, safe_name), "rb")
                     else:
                         old_file = None
 

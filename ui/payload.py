@@ -13,6 +13,7 @@ httpx 仅 URL 模式需要，做成可选依赖：本地文件路径无需安装
 （GUI）应先用 httpx_available() 判断并置灰 URL 模式，这里也会兜底抛 PayloadError。
 """
 import os
+import re
 
 from payload_dumper import mtio, http_file
 from payload_dumper.dumper import Dumper
@@ -20,6 +21,22 @@ from payload_dumper.dumper import Dumper
 
 class PayloadError(Exception):
     pass
+
+
+_RE_PART_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def is_safe_partition_name(name):
+    """分区名是否可安全用作输出文件名（拒绝路径分隔符/..）。"""
+    s = str(name or "")
+    return bool(s) and s not in (".", "..") and _RE_PART_NAME.fullmatch(s) is not None
+
+
+def validate_partition_names(names):
+    """校验 payload 分区名；含非法名直接抛 PayloadError。"""
+    bad = [str(n) for n in names if not is_safe_partition_name(n)]
+    if bad:
+        raise PayloadError("payload 含非法分区名：%s" % "、".join(bad[:5]))
 
 
 def is_url(source):
@@ -84,7 +101,9 @@ def scan(source, headers=None):
         # 传一个 no-op progress_cb，走非 enlighten 分支（GUI 进程内无需终端进度条）。
         d = Dumper(f, out="", list_partitions=True, output_files=False,
                    progress_cb=lambda done, total, name: None)
-        return list(getattr(d, "partitions_info", []) or [])
+        parts = list(getattr(d, "partitions_info", []) or [])
+        validate_partition_names([p.get("partition_name") for p in parts])
+        return parts
     except PayloadError:
         raise
     except Exception as e:
@@ -102,6 +121,7 @@ def open_extractor(source, out_dir, names, workers, progress_cb=None, headers=No
     返回 Dumper 实例——调用方 d.run() 执行、d.cancel() 中止、finally 里
     d.payloadfile.close() 收尾（cancel 中止时 run() 不会自己关文件）。
     """
+    validate_partition_names(names)
     os.makedirs(out_dir, exist_ok=True)
     f = _open_source(source, headers)
     try:
@@ -122,6 +142,8 @@ def extracted_files(out_dir, names):
     if not os.path.isdir(out_dir):
         return out
     for n in names:
+        if not is_safe_partition_name(n):
+            continue
         p = os.path.join(out_dir, "%s.img" % n)
         if os.path.isfile(p):
             out.append(p)

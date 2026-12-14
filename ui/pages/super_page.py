@@ -18,6 +18,7 @@ import json
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -85,7 +86,10 @@ class SuperPackerWorker(QThread):
                                  "/T", "/F"], stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
             else:
-                self.proc.terminate()
+                try:
+                    os.killpg(os.getpgid(self.proc.pid), signal.SIGKILL)
+                except Exception:
+                    self.proc.terminate()
         except Exception:
             pass
 
