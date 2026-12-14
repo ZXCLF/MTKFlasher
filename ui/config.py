@@ -64,21 +64,36 @@ def ensure_dirs():
 LOADER_DIR = os.path.join(RES, "mtkclient", "Loader")
 
 
-def _find_one(patterns):
-    """在 Loader 目录按文件名关键字模糊匹配，返回第一个命中的绝对路径。"""
+def _find_all(patterns, suffix_only=False):
+    """在 Loader 目录按优先级/文件名排序返回所有命中的绝对路径。"""
     try:
         if not os.path.isdir(LOADER_DIR):
-            return ""
-        names = os.listdir(LOADER_DIR)
+            return []
+        names = sorted(os.listdir(LOADER_DIR))
+        found = []
+        seen = set()
         for pat in patterns:
             for n in names:
-                if pat.lower() in n.lower():
-                    p = os.path.join(LOADER_DIR, n)
-                    if os.path.isfile(p):
-                        return p
+                low = n.lower()
+                if suffix_only:
+                    if not low.endswith(pat.lower()):
+                        continue
+                elif pat.lower() not in low:
+                    continue
+                p = os.path.join(LOADER_DIR, n)
+                if n not in seen and os.path.isfile(p):
+                    seen.add(n)
+                    found.append(p)
+        return found
     except Exception:
         pass
-    return ""
+    return []
+
+
+def _find_one(patterns, suffix_only=False):
+    """按优先级返回第一个命中；排序保证同一目录下结果可复现。"""
+    found = _find_all(patterns, suffix_only=suffix_only)
+    return found[0] if found else ""
 
 
 def autodetect_da():
@@ -86,6 +101,16 @@ def autodetect_da():
     return _find_one(["OPLUS_DA", "oplus_da", "AllInOne_DA", "allinone_da"])
 
 
+def autodetect_da_all():
+    """返回全部 DA 候选（供 UI 提示多个候选）。"""
+    return _find_all(["OPLUS_DA", "oplus_da", "AllInOne_DA", "allinone_da"])
+
+
 def autodetect_auth():
     """自动探测 SLA/DAA 认证文件（mt6991 等机型握手必需）。"""
-    return _find_one([".auth"])
+    return _find_one([".auth"], suffix_only=True)
+
+
+def autodetect_auth_all():
+    """返回全部 Auth 候选（供 UI 提示多个候选）。"""
+    return _find_all([".auth"], suffix_only=True)

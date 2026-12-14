@@ -8,6 +8,8 @@
     - 仅保留少量 QSS：等宽字体（日志、路径输入）+ 弱化文字色。
     - 保留状态色常量（状态点、InfoBar 等少量代码内取色）。
 """
+import weakref
+
 from PySide6.QtGui import QPalette, QColor  # 文件对话框不透明底用（见 _dialog_palette）
 from PySide6.QtCore import QObject, QEvent  # 内部 popup 配色兜底用（见 _PopupPaletteFix）
 from PySide6.QtWidgets import QApplication  # app 级事件过滤器安装（见 _PopupPaletteFix.install）
@@ -143,11 +145,10 @@ class _PopupPaletteFix(QObject):
     """
 
     _POPUPS = ("QMessageBox", "QMenu", "QInputDialog")
-    _active = []  # 当前存活的文件对话框（弱引用，避免阻止 GC）
+    _active = weakref.WeakSet()  # 当前存活的文件对话框，避免强引用阻止 GC
 
     def install(self, dlg):
-        self._dlg = dlg
-        type(self)._active.append(dlg)
+        type(self)._active.add(dlg)
         app = dlg.window().windowHandle()  # 仅用于确保 Qt 已初始化窗口
         QApplication.instance().installEventFilter(self)
 
@@ -162,7 +163,7 @@ class _PopupPaletteFix(QObject):
 
     def _is_internal(self, popup):
         """只认被登记的文件对话框的子 popup，避免误伤 app 其它窗口/弹窗。"""
-        active = [d for d in type(self)._active if d is not None]
+        active = list(type(self)._active)
         p = popup.parentWidget()
         while p is not None:
             if any(p is d for d in active):
@@ -236,15 +237,21 @@ def file_dialog(parent, title, cur="", mode="dir", name_filter=""):
         dlg.setOption(QFileDialog.ShowDirsOnly, True)
         ok = dlg.exec()
         files = dlg.selectedFiles()
-        return ok, (files[0] if files else "")
+        result = (ok, (files[0] if files else ""))
+        dlg.deleteLater()
+        return result
     if mode == "save":
         ok = dlg.exec()
         files = dlg.selectedFiles()
-        return ok, (files[0] if files else "")
+        result = (ok, (files[0] if files else ""))
+        dlg.deleteLater()
+        return result
     # open
     ok = dlg.exec()
     files = dlg.selectedFiles()
-    return ok, (files[0] if files else ""), dlg.selectedNameFilter()
+    result = (ok, (files[0] if files else ""), dlg.selectedNameFilter())
+    dlg.deleteLater()
+    return result
 
 
 def qss():

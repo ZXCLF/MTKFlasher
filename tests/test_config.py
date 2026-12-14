@@ -115,6 +115,19 @@ def test_autodetect_auth_none_returns_empty(loader_dir):
     assert config.autodetect_auth() == ""
 
 
+def test_autodetect_auth_requires_exact_suffix(loader_dir):
+    (loader_dir / "old.auth.bak").write_bytes(b"x")
+    (loader_dir / "real.auth").write_bytes(b"x")
+    assert config.autodetect_auth().endswith("real.auth")
+
+
+def test_autodetect_da_all_is_sorted(loader_dir):
+    (loader_dir / "z_OPLUS_DA.bin").write_bytes(b"x")
+    (loader_dir / "a_OPLUS_DA.bin").write_bytes(b"x")
+    names = [os.path.basename(p) for p in config.autodetect_da_all()]
+    assert names == ["a_OPLUS_DA.bin", "z_OPLUS_DA.bin"]
+
+
 def test_autodetect_skips_directories(loader_dir):
     # 同名目录不应被当成文件命中
     (loader_dir / "OPLUS_DA_dir.bin").mkdir()

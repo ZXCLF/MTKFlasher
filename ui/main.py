@@ -110,16 +110,26 @@ class MainWindow(FluentWindow):
         这两个文件 mtkclient 自带在 mtkclient/Loader/ 下，直接探测填入。
         用户仍可点按钮手动换。
         """
-        da = config.autodetect_da()
-        if da:
+        das = config.autodetect_da_all()
+        if das:
+            da = das[0]
             self.da_loader = da
             self.btn_da.setText(os.path.basename(da))
             self.append_log("[DA] 自动载入 %s\n" % da)
-        auth = config.autodetect_auth()
-        if auth:
+            if len(das) > 1:
+                self.append_log(
+                    "[DA] 检测到 %d 个候选，默认用第一个；可点按钮手动换：%s\n"
+                    % (len(das), "、".join(os.path.basename(p) for p in das[:5])))
+        auths = config.autodetect_auth_all()
+        if auths:
+            auth = auths[0]
             self.auth = auth
             self.btn_auth.setText(os.path.basename(auth))
             self.append_log("[Auth] 自动载入 %s\n" % auth)
+            if len(auths) > 1:
+                self.append_log(
+                    "[Auth] 检测到 %d 个候选，默认用第一个；可点按钮手动换：%s\n"
+                    % (len(auths), "、".join(os.path.basename(p) for p in auths[:5])))
 
     # ---------------- 主题
     def apply_theme(self):
