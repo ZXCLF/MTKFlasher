@@ -958,6 +958,7 @@ class MainWindow(FluentWindow):
         self.append_log("[server] %s\n" % " ".join(str(a) for a in args))
 
         self._active_parser = self._srv_session.session
+        self._active_parser.begin_command()
         self._srv_cb = cb
         timeout = self.COMMAND_TIMEOUT_S if timeout is None else timeout
         self._srv_session.submit(args, timeout)
@@ -1025,7 +1026,10 @@ class MainWindow(FluentWindow):
 
         parser: 当前活跃的 sess.Session 解析器（含 partition_meta/sector_size）。
         """
-        if rc == 0 and not timed_out:
+        # 引擎对"分区找不到/写失败"只打日志、退出码仍为 0；parser.failed 是
+        # 解析器给出的第二判据，不能只看 rc（否则假成功）。
+        parser_failed = bool(parser is not None and parser.failed)
+        if rc == 0 and not timed_out and not parser_failed:
             self.append_log("[完成] 退出码 0\n")
             # 序列进行中不强制打满 100：整体进度由各步 on_progress 推进，
             # 否则每步收尾都会跳到 100% 再回落，整体进度条反复横跳。
@@ -1033,8 +1037,15 @@ class MainWindow(FluentWindow):
                 self.lbl_op.setText("操作完成")
                 self._render_progress(100)
         else:
-            reason = "超时" if timed_out else ("退出码 %s" % rc)
+            if timed_out:
+                reason = "超时"
+            elif rc != 0:
+                reason = "退出码 %s" % rc
+            else:
+                reason = "设备返回错误"
             self.append_log("[失败] %s\n" % reason)
+            if parser_failed and parser.errors:
+                self.append_log("[失败] %s\n" % parser.errors[-1])
             self.lbl_op.setText("失败：%s" % reason)
         # 无论成败，操作结束即回到空闲（不维护持久连接状态）
         self.sm.state = AppState.IDLE

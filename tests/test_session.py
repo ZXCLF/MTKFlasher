@@ -167,6 +167,32 @@ def test_da_fail_sets_failed():
     assert any("DA 加载失败" in e for e in s.errors)
 
 
+def test_partition_missing_marks_failed():
+    # 引擎 da_write 找不到分区只打日志、退出码仍为 0；解析器必须判失败，
+    # 否则 UI 会把"根本没写进去"显示成完成。
+    s = sess.Session(kind="write")
+    s.feed("mtkclient.Library.DA.mtk_da_handler - Error: "
+           "Couldn't detect partition: boot_a\n")
+    assert s.failed
+    assert any("Couldn't detect partition" in e for e in s.errors)
+    assert s.step_map["op"].status == "fail"
+
+
+def test_write_failed_marks_failed():
+    s = sess.Session(kind="write")
+    s.feed("Failed to write boot.img to sector 8 with sector count 2048.\n")
+    assert s.failed
+
+
+def test_begin_command_clears_previous_failure():
+    s = sess.Session(kind="write")
+    s.feed("Error: Couldn't detect partition: boot_a\n")
+    assert s.failed and s.errors
+    s.begin_command()
+    assert not s.failed
+    assert s.errors == [] and s.warnings == []
+
+
 def test_sla_rejected_marks_fail():
     s = sess.Session()
     s.feed("SLA Signature was not accepted.\n")

@@ -52,6 +52,10 @@ RE_DA_FAIL = re.compile(r"Failed to upload da|No valid da loader|Couldn't load d
 RE_RESET = re.compile(r"Reset command was sent")
 RE_WAIT = re.compile(r"Waiting for PreLoader|Waiting for BootRom|VCOM")
 RE_POWEROFF = re.compile(r"Power off the phone")
+# 引擎的写失败只打日志、不改退出码（da_write 找不到分区时 rc 仍是 0），
+# 必须由解析器识别，否则 UI 会把"根本没写进去"显示成完成。
+RE_PART_MISSING = re.compile(r"Couldn't detect partition")
+RE_WRITE_FAILED = re.compile(r"Failed to write .* to sector|Failed to write data")
 RE_ERROR = re.compile(r"\[LIB\]: (.+)$")
 MAX_RAW_LINES = 5000
 
@@ -157,6 +161,17 @@ class Session(object):
     def _op_key(self):
         """本操作真正的收尾步骤 key（read/write/erase/reset/op）。"""
         return self.steps[-1].key
+
+    def begin_command(self):
+        """新命令开始：清掉上一条命令的失败结论。
+
+        server 会话复用同一个解析器，分区表/设备信息必须跨命令保留；但
+        failed/errors/warnings 是"本次命令"的结论，不清会把上一次的失败带进
+        下一条命令的收尾判断（尤其序列里第 1 步失败后第 2 步会被误判失败）。
+        """
+        self.failed = False
+        self.errors = []
+        self.warnings = []
 
     # ---------- 主入口
     def feed(self, chunk):
@@ -324,6 +339,15 @@ class Session(object):
         if RE_RESET.search(s):
             self._set(self._op_key(), "ok", "已发送重启命令")
             return {"type": "step", "key": self._op_key(), "status": "ok"}
+
+        if RE_PART_MISSING.search(s) or RE_WRITE_FAILED.search(s):
+            self.failed = True
+            msg = s.strip()
+            if len(msg) > 120:
+                msg = msg[:117] + "..."
+            self.errors.append(msg)
+            self._set(self._op_key(), "fail", msg)
+            return {"type": "error", "text": msg}
 
         if RE_DA_FAIL.search(s):
             self.failed = True

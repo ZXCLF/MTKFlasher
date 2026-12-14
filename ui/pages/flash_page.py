@@ -459,6 +459,8 @@ class FlashPage(QWidget):
         if not self.main.device_meta.get("sector_size"):
             notify_warning(self, "提示", "请先连接设备并读取分区表。")
             return
+        if not self._check_targets(sel):
+            return
 
         # sparse 需先展开成 raw（preflight 会拦未展开的）
         expand_map = {}
@@ -527,6 +529,35 @@ class FlashPage(QWidget):
         if not meta:
             return None
         return set(meta.keys())
+
+    def _check_targets(self, sel):
+        """提交前确认每个选中分区在设备 GPT 里存在。
+
+        mtkclient 的 `w` 只按名精确匹配；找不到时引擎只打印
+        "Couldn't detect partition"、退出码仍是 0。不做这道校验，用户会看到
+        "刷写完成"但分区根本没动。返回 True=可继续；False=已提示。
+        """
+        gpt = self._device_gpt_names()
+        if not gpt:
+            self.main.append_log("[刷写] 未读到设备 GPT，跳过分区名校验\n")
+            return True
+        missing = []
+        for it in sel:
+            if it.parttype or it.logical:
+                continue
+            target = self._name_map.get(it.name, it.name)
+            if target not in gpt:
+                missing.append(target if target == it.name
+                               else "%s→%s" % (it.name, target))
+        if not missing:
+            return True
+        shown = "、".join(missing[:8]) + ("…" if len(missing) > 8 else "")
+        notify_error(
+            self, "分区不在设备 GPT 中",
+            "以下分区在设备 GPT 里找不到，直接刷写会被引擎静默跳过：\n%s\n\n"
+            "请确认「存储类型」与固件包匹配；若 GPT 确实没有该分区，"
+            "请改用分区表页的绝对地址写入。" % shown)
+        return False
 
     # ---------------- payload：只解包勾选项 → 刷入
     def _flash_payload(self):
@@ -683,6 +714,10 @@ class FlashPage(QWidget):
     def _do_flash(self, label="scatter 刷写固件包"):
         """解包/来源就绪后的公共刷写链路：sparse 展开 → preflight → 确认 → run_sequence。"""
         sel = self._selected()
+        if not self._check_targets(sel):
+            self._set_busy(False)
+            self.cleanup_temp()
+            return
         expand_map = {}
         sparse_items = [it for it in sel if it.sparse]
         if sparse_items:
