@@ -145,7 +145,12 @@ class BackupPage(QWidget):
         self.chk_preloader.setChecked(True)
         self.chk_preloader.setToolTip(
             "preloader 不在 GPT 分区表里，按名备份会漏。勾选后额外裸读 A/B 两个槽的\n"
-            "引导区（各 5MB）。恢复时需写当前激活槽，请配合分区表页的激活槽检测使用。")
+            "引导区（容量按 DA 探测结果，未知时按 4MB）。恢复时需写当前激活槽，\n"
+            "请配合分区表页的激活槽检测使用。")
+        # 用 Fluent 原生 tooltip，避免默认 QToolTip 在暗色主题下黑底/裁切。
+        self.chk_preloader.installEventFilter(
+            ToolTipFilter(self.chk_preloader, showDelay=300,
+                          position=ToolTipPosition.TOP))
         bl.addWidget(self.chk_preloader)
         v.addWidget(gb)
 
