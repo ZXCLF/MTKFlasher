@@ -477,9 +477,9 @@ class BackupPage(QWidget):
         norm_cnt = len([i for i in m.items if not backup.is_preloader_raw(i.name)])
         if dev_cnt and dev_cnt < norm_cnt:
             self.chk_rewrite_gpt.setChecked(False)   # GPT 可能损坏 -> 先恢复 GPT
-            self.append_log("[恢复] 设备当前 %d 个分区 < 备份要恢复的 %d 个，"
-                            "已取消「跳过恢复 GPT」（将先重写 GPT）\n"
-                            % (dev_cnt, norm_cnt))
+            self.main.append_log("[恢复] 设备当前 %d 个分区 < 备份要恢复的 %d 个，"
+                                 "已取消「跳过恢复 GPT」（将先重写 GPT）\n"
+                                 % (dev_cnt, norm_cnt))
         else:
             self.chk_rewrite_gpt.setChecked(True)    # 分区正常/无信息 -> 跳过写 GPT
 
