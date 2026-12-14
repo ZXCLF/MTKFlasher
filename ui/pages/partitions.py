@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 from ..fluent import (
     PushButton, PrimaryPushButton, ComboBox, LineEdit, CheckBox, TableWidget,
     confirm, notify_warning, notify_error, notify_success, FlowLayout, BodyLabel,
+    ToolTipFilter, ToolTipPosition,
 )
 import os
 
@@ -141,6 +142,22 @@ class PartitionPage(QWidget):
         self.btn_slot_b.setObjectName("danger")
         self.btn_slot_b.clicked.connect(lambda: self._switch_slot("_b"))
         bar.addWidget(self.btn_slot_b)
+
+        # 未检测到激活槽时的"跳过检测"入口：手动指定要写哪个引导区。
+        # 检测到激活槽时默认按槽写；手动选择会覆盖检测结果（不一致时额外确认）。
+        bar.addWidget(BodyLabel("引导区"))
+        self.cmb_boot = ComboBox()
+        self.cmb_boot.addItem("自动（按激活槽）", userData="")
+        self.cmb_boot.addItem("boot1（A 槽）", userData="boot1")
+        self.cmb_boot.addItem("boot2（B 槽）", userData="boot2")
+        self.cmb_boot.setMaximumWidth(150)
+        self.cmb_boot.setToolTip(
+            "未检测到激活槽时可在这里手动指定引导区，跳过检测直接写入。\n"
+            "boot1 = A 槽，boot2 = B 槽；写错槽会导致设备无法启动。")
+        self.cmb_boot.installEventFilter(
+            ToolTipFilter(self.cmb_boot, showDelay=300,
+                          position=ToolTipPosition.TOP))
+        bar.addWidget(self.cmb_boot)
 
         self.btn_write_pre = PushButton("写入 preloader 到激活槽…")
         self.btn_write_pre.clicked.connect(self._write_preloader_active)
@@ -502,6 +519,7 @@ class PartitionPage(QWidget):
         # 槽位检测只要能读设备即可；写入 preloader 还需设备空闲
         self.btn_detect_slot.setEnabled(op_ok)
         self.btn_write_pre.setEnabled(op_ok)
+        self.cmb_boot.setEnabled(op_ok)
         # 切槽要读+写 misc，需设备可读写
         self.btn_slot_a.setEnabled(op_ok)
         self.btn_slot_b.setEnabled(op_ok)
@@ -509,7 +527,7 @@ class PartitionPage(QWidget):
     # ---------------- 激活槽检测 + preloader 自动选槽写入
     def _set_slot_label(self):
         if not self._active_slot:
-            self.lbl_slot.setText("激活槽：未检测 / 非 A/B 机型")
+            self.lbl_slot.setText("激活槽：未检测（可在「引导区」手动选）")
         else:
             boot = bk.SLOT2BOOT.get(self._active_slot, "?")
             self.lbl_slot.setText("激活槽：%s → 写 boot%s"
@@ -553,17 +571,36 @@ class PartitionPage(QWidget):
             notify_warning(self, "未识别到激活槽",
                            "misc/para 里没有读到 A/B 槽标志。\n"
                            "可能是非 A/B 机型，或槽位标志不在预期偏移。\n"
-                           "请手动确认槽位后再刷 preloader。")
+                           "可在「引导区」下拉框手动选择 boot1（A 槽）/ "
+                           "boot2（B 槽）后再刷 preloader。")
 
     def _write_preloader_active(self):
-        """把 preloader 镜像刷到「当前激活槽」对应的 boot 区（自动选槽）。"""
-        if not self._active_slot:
-            notify_warning(self, "提示", "请先点「检测当前槽」判定激活槽。")
-            return
-        boot = bk.SLOT2BOOT.get(self._active_slot)
+        """把 preloader 镜像刷到激活槽对应的 boot 区。
+
+        默认按「检测当前槽」的结果自动选槽；未检测时允许用「引导区」下拉框
+        手动指定（跳过检测）。手动选择与检测结果不一致时额外确认。
+        """
+        detected = bk.SLOT2BOOT.get(self._active_slot or "") or ""
+        manual = self.cmb_boot.currentData() or ""
+        boot, source = bk.resolve_preloader_boot(self._active_slot, manual)
         if not boot:
-            notify_warning(self, "提示", "激活槽 %s 无法映射到 boot 区。" % self._active_slot)
+            notify_warning(
+                self, "提示",
+                "尚未判定激活槽。\n\n"
+                "可以先点「检测当前槽」；\n"
+                "或在「引导区」下拉框选择 boot1（A 槽）/ boot2（B 槽）跳过检测，"
+                "手动指定要写入的引导区。")
             return
+        if source == "manual" and detected and manual != detected:
+            if not self._confirm(
+                    "引导区与激活槽不一致",
+                    "检测到的激活槽是 %s（对应 %s），但手动选择了 %s。\n\n"
+                    "写错槽会导致设备无法启动。确定按 %s 写入吗？"
+                    % (self._active_slot, detected, manual, manual),
+                    yes="仍写入 %s" % manual, cancel="取消"):
+                return
+        slot_note = ("手动选择" if source == "manual"
+                     else "激活槽 %s" % self._active_slot)
         _ok, img, _f = theme.file_dialog(
             self, "选择 preloader 镜像", mode="open",
             name_filter="镜像 (*.bin *.img);;All (*)")
@@ -590,17 +627,17 @@ class PartitionPage(QWidget):
             return
         if not self._confirm(
                 "危险：写入 preloader（%s）" % boot,
-                "将把 preloader 镜像写入当前激活槽 %s 对应的引导区 %s。\n\n"
+                "将把 preloader 镜像写入%s对应的引导区 %s。\n\n"
                 "镜像：%s（%d 字节）\n\n"
                 "preloader 是 BootROM 加载的第一级，刷错或写错槽会导致设备无法启动。\n"
-                "确定继续吗？" % (self._active_slot, boot, os.path.basename(img),
+                "确定继续吗？" % (slot_note, boot, os.path.basename(img),
                                 img_size)):
             return
         # parttype=boot1/boot2 时 mtkclient 走裸写路径（从偏移 0 顺序写），
         # 不查 GPT，故分区名占位用 "preloader" 即可，起作用的是 --parttype。
         self.main.run_command(
             ["w", "preloader", img, "--parttype", boot],
-            kind="write", label="写入 preloader → %s（槽%s）" % (boot, self._active_slot))
+            kind="write", label="写入 preloader → %s（%s）" % (boot, slot_note))
 
     # ---------------- 切槽：改 misc@0x800 槽位标志
     def _switch_slot(self, slot):

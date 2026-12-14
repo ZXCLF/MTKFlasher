@@ -245,6 +245,21 @@ SLOT2BOOT = {"_a": "boot1", "_b": "boot2"}
 # GPT user 区分区」。恢复时这类项不能用 `w <名>`（查 GPT 会失败），必须
 # `wo 0x0 <len> <file> --parttype boot1/2`，且要写当前激活槽。
 PRELOADER_RAW_PREFIX = "preloader_raw_"
+
+
+def resolve_preloader_boot(active_slot, manual):
+    """决定 preloader 写到哪个 boot 区。
+
+    manual 优先（未检测到激活槽或用户显式覆盖时）；否则按激活槽映射。
+    返回 (boot, source)：boot 为空串 = 既没检测也没手动选择，调用方应提示；
+    source 为 "manual" / "slot" / ""。
+    """
+    if manual in ("boot1", "boot2"):
+        return manual, "manual"
+    boot = SLOT2BOOT.get(active_slot or "")
+    return (boot or ""), ("slot" if boot else "")
+
+
 # preloader 引导区大小：真机（MT6991 UFS）实测 boot 区为 0x400000（4MB）。
 # scatter 里 preloader_a/b 的 partition_size 写的是 0x500000（5MB），但那不是
 # boot 硬件区真实大小；mtkclient `ro --parttype boot1` 会按 boot 区实际容量把
@@ -650,4 +665,3 @@ def match_target(manifest, target):
             manifest.platform.upper() != str(target["platform"]).upper():
         errors.append("平台/芯片不一致")
     return errors
-

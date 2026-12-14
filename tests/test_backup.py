@@ -109,6 +109,28 @@ def test_slot2boot_mapping():
     assert bk.SLOT2BOOT["_b"] == "boot2"
 
 
+# ---------------- resolve_preloader_boot：激活槽 / 手动跳过 ----------------
+
+def test_resolve_boot_from_active_slot():
+    assert bk.resolve_preloader_boot("_a", "") == ("boot1", "slot")
+    assert bk.resolve_preloader_boot("_b", "") == ("boot2", "slot")
+
+
+def test_resolve_boot_manual_skips_detection():
+    assert bk.resolve_preloader_boot("", "boot2") == ("boot2", "manual")
+    assert bk.resolve_preloader_boot(None, "boot1") == ("boot1", "manual")
+
+
+def test_resolve_boot_manual_overrides_slot():
+    assert bk.resolve_preloader_boot("_a", "boot2") == ("boot2", "manual")
+
+
+def test_resolve_boot_requires_choice():
+    assert bk.resolve_preloader_boot("", "") == ("", "")
+    assert bk.resolve_preloader_boot(None, None) == ("", "")
+    assert bk.resolve_preloader_boot("bad", "bogus") == ("", "")
+
+
 # ---------------- sha256_file ----------------
 
 def test_sha256_file(tmp_path):
