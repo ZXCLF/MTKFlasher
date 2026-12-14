@@ -25,10 +25,13 @@ else:
     RES = ROOT
 
 MTK_PY = os.path.join(RES, "mtk.py")
+SUPER_PACKER_DIR = os.path.join(RES, "oplus_super_packer")
+SUPER_PACKER_PY = os.path.join(SUPER_PACKER_DIR, "oplus_super_packer.py")
 
 # super_page 用 `[<python>, oplus_super_packer.py, ...]` 起子进程。源码下用当前解释器；
 # 冻结下 sys.executable 是 MTKFlasher.exe（跑不了 .py），改用 PyInstaller onedir 打包时
-# 附带的 python.exe（位于 _MEIPASS 根，与 _internal 同级）。
+# 附带的 python.exe（位于 _MEIPASS 根，与 _internal 同级）。若产物没有该解释器，
+# SuperPackerWorker 会回退到 `MTKFlasher.exe --super ...`，由 main.py runpy 执行脚本。
 if _FROZEN:
     PYTHON_EXE = os.path.join(RES, "python.exe") if os.name == "nt" else os.path.join(RES, "python")
 else:

@@ -42,8 +42,8 @@ RE_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 # oplus_super_packer 已 vendored 进 MTKFlasher（RES/oplus_super_packer，RES=源码根或
 # 打包后的 _internal），含跨平台 partition_tools（Win）/ partition_tools_linux（lpmake/simg2img 等）。
-SUPER_PACKER_DIR = os.path.join(config.RES, "oplus_super_packer")
-SUPER_PACKER_PY = os.path.join(SUPER_PACKER_DIR, "oplus_super_packer.py")
+SUPER_PACKER_DIR = config.SUPER_PACKER_DIR
+SUPER_PACKER_PY = config.SUPER_PACKER_PY
 
 
 def _hsize(n):
@@ -101,10 +101,16 @@ class SuperPackerWorker(QThread):
         # 工具在自己的目录里找 partition_tools_linux（按 __file__ 解析 binpath），
         # 但 .temp 临时目录建在 cwd，故 cwd 用固件包目录（可写）。
         try:
+            cmd = [config.PYTHON_EXE, SUPER_PACKER_PY] + self.args
+            # onedir 里可能没有随包附带的 python.exe；此时让本 exe 以
+            # `--super` 重新进入 main.py，用 runpy 执行同一脚本，避免硬依赖。
+            if getattr(sys, "frozen", False) and not os.path.isfile(config.PYTHON_EXE):
+                cmd = [sys.executable, "--super"] + self.args
             self.proc = subprocess.Popen(
-                [config.PYTHON_EXE, SUPER_PACKER_PY] + self.args,
+                cmd,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
                 cwd=self.cwd, env=env,
+                start_new_session=(os.name != "nt"),
                 creationflags=config.CREATE_NO_WINDOW,
                 startupinfo=config.STARTUPINFO,
             )

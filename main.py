@@ -183,6 +183,16 @@ def main():
         import mtk
         sys.exit(int(mtk.main() or 0))
 
+    # 冻结包没有随附 python.exe 时，SuperPage 以 `MTKFlasher.exe --super ...`
+    # 重新进入本入口，用 runpy 执行 vendored 的 oplus_super_packer.py。
+    if len(sys.argv) > 1 and sys.argv[1] == "--super":
+        from ui import config
+        import runpy
+        sys.argv = ["oplus_super_packer.py"] + sys.argv[2:]
+        sys.path.insert(0, os.path.dirname(config.SUPER_PACKER_PY))
+        runpy.run_path(config.SUPER_PACKER_PY, run_name="__main__")
+        sys.exit(0)
+
     _ensure_admin()          # Windows 自动申请管理员（Qt 之前；拒绝则稍后界面提示）
     if "--selftest" in sys.argv:
         selftest()
