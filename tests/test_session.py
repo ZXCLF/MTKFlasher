@@ -69,6 +69,12 @@ def test_mode_parsed():
     assert s.device["mode"] == "regular"
 
 
+def test_model_parsed():
+    s = sess.Session()
+    s.feed("Device model: MyPhone 1\n")
+    assert s.device["model"] == "MyPhone 1"
+
+
 def test_summary_combines_fields():
     s = _feed_all()
     text = s.summary()

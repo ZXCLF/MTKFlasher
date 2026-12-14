@@ -176,6 +176,44 @@ def test_verify_backup_size_mismatch(tmp_path):
     assert any("大小不一致" in e for e in errors)
 
 
+def test_verify_backup_missing_sha256(tmp_path):
+    (tmp_path / "boot_a.bin").write_bytes(b"hello")
+    manifest = bk.Manifest(items=[
+        bk.BackupItem("boot_a", "boot_a.bin", 5, sha256="")])
+    errors = bk.verify_backup(manifest, tmp_path)
+    assert any("缺少 SHA256" in e for e in errors)
+
+
+def test_preloader_region_size_from_meta():
+    assert bk.preloader_region_size({"boot1_size": 0x100000}, "boot1") == 0x100000
+    assert bk.preloader_region_size({"boot2_size": 0x200000}, "boot2") == 0x200000
+    assert bk.preloader_region_size({}, "boot1") == 0
+    assert bk.preloader_region_size({"boot1_size": "bad"}, "boot1") == 0
+
+
+def test_load_gpt_backup_roundtrip_and_corruption(tmp_path):
+    from mtk_gpt import gpt
+    from mtk_gpt.scatter import ResolvedPartition
+
+    sector = 512
+    disk = 0x10000000
+    parts = [ResolvedPartition("boot_a", 0x1000, 0x1100, 0)]
+    pgpt, sgpt = gpt.generate_gpt_images(parts, disk, sector)
+    src_p = tmp_path / "PGPT.img"
+    src_b = tmp_path / "SGPT.img"
+    src_p.write_bytes(pgpt)
+    src_b.write_bytes(sgpt)
+    gpt_dir = tmp_path / "gpt"
+    info = bk.save_gpt_backup(
+        str(gpt_dir), str(src_p), str(src_b),
+        {"sector_size": sector, "total_sectors": disk // sector, "disk_size": disk})
+    assert bk.load_gpt_backup(str(gpt_dir))["primary_sha256"] == info["primary_sha256"]
+
+    (gpt_dir / "primary.bin").write_bytes(b"corrupt")
+    with pytest.raises(bk.BackupError, match="SHA256"):
+        bk.load_gpt_backup(str(gpt_dir))
+
+
 # ---------------- match_target ----------------
 
 def _manifest_with(sector=512, total=1000, guid="AA-BB", model="MT6991"):
@@ -205,3 +243,9 @@ def test_match_target_guid_allzero_skipped():
 def test_match_target_model_mismatch():
     errors = bk.match_target(_manifest_with(model="MT6991"), {"model": "MT6893"})
     assert any("机型" in e for e in errors)
+
+
+def test_match_target_platform_mismatch():
+    m = bk.Manifest(platform="MT6991")
+    errors = bk.match_target(m, {"platform": "MT6893"})
+    assert any("平台" in e for e in errors)

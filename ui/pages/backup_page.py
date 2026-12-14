@@ -55,6 +55,7 @@ class BackupPage(QWidget):
         self._rows = []          # [{name, size, group, start_lba}]
         self._manifest = None
         self._backup_dir = ""
+        self._gpt_info = None    # load_gpt_backup() 校验通过的元数据
         self._populating = False  # 填充表格时屏蔽 itemChanged，避免误触发计数
         self._build()
 
@@ -412,8 +413,13 @@ class BackupPage(QWidget):
                             file=fn, size=os.path.getsize(p),
                             sha256=backup.sha256_file(p),
                             group=boot))
+                    else:
+                        missing_pre.append(boot)
                 m.notes.append("含 preloader 引导区备份（boot1/boot2），"
                                "恢复时写当前激活槽对应的 boot 区。")
+                if missing_pre:
+                    m.notes.append("preloader 引导区未备份成功：%s"
+                                   % "、".join(missing_pre))
             backup.save_manifest(m, out)
         except Exception as e:
             self.lbl_backup.setText("manifest 生成失败")
@@ -447,6 +453,15 @@ class BackupPage(QWidget):
             return
         self._manifest = m
         self._backup_dir = d
+        gpt_dir = os.path.join(d, "gpt")
+        if os.path.isfile(os.path.join(gpt_dir, "gpt.json")):
+            try:
+                self._gpt_info = backup.load_gpt_backup(gpt_dir)
+            except Exception as e:
+                notify_error(self, "恢复被拒绝", "GPT 备份校验失败：%s" % e)
+                return
+        else:
+            self._gpt_info = None
 
         # 自动回填「跳过恢复 GPT」复选框默认值（勾选=跳过写 GPT；取消=先恢复 GPT）：
         # 对比设备当前分区数与备份要恢复的分区数。设备分区数明显少于备份要恢复的
@@ -505,6 +520,17 @@ class BackupPage(QWidget):
                 self, "恢复被拒绝",
                 "备份与当前设备不匹配，已拒绝恢复：\n" + "\n".join(errs))
             return
+        if m.model and not target.get("model"):
+            self.main.append_log("[恢复] 当前设备未提供 model，跳过机型校验\n")
+        if backup.guid_is_valid(m.disk_guid) and not cur_guid:
+            if not confirm(
+                    self, "无法校验磁盘 GUID",
+                    "备份记录了磁盘 GUID，但当前设备 GPT 读取失败，无法校验是否原机。\n"
+                    "继续恢复可能把备份写到另一台设备，导致数据损坏。\n\n"
+                    "确定仍要继续吗？",
+                    yes="继续恢复", cancel="取消"):
+                self.lbl_restore.setText("已取消恢复")
+                return
 
         # 校验通过，确认后按分区名刷回（GPT 可读）
         # preloader 引导区项（preloader_raw_boot1/boot2）不能按名 w（user 区 GPT

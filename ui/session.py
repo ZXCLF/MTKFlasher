@@ -14,6 +14,7 @@ RE_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 RE_DEVICE = re.compile(r"Device detected")
 RE_MODE = re.compile(r"Detected (\w+) mode")
 RE_CPU = re.compile(r"CPU:\s+(.+?)\s*$")
+RE_MODEL = re.compile(r"(?:Device model|Model):\s*(.+?)\s*$", re.I)
 RE_HWCODE = re.compile(r"HW code:\s+(0x[0-9A-Fa-f]+)")
 RE_HWSUB = re.compile(r"HW subcode:\s+(0x[0-9A-Fa-f]+)")
 RE_HWVER = re.compile(r"HW Ver:\s+(0x[0-9A-Fa-f]+)")
@@ -99,7 +100,7 @@ class Session(object):
         self.kind = kind
         self.device = {"chip": "", "hwcode": "", "hwsub": "", "mode": "",
                        "hwver": "", "swver": "", "sbc": "", "daa": "",
-                       "disk": "", "target": ""}
+                       "disk": "", "target": "", "model": ""}
         self.steps = [Step(k, t, h) for k, t, h in OP_STEPS.get(kind, _CONN_STEPS)]
         self.step_map = {s.key: s for s in self.steps}
         self.progress = 0
@@ -216,6 +217,11 @@ class Session(object):
             self._advance_to("target")
             self._set("target", "ok", self.device["chip"])
             return {"type": "device", "field": "chip", "value": self.device["chip"]}
+
+        m = RE_MODEL.search(s)
+        if m:
+            self.device["model"] = m.group(1).strip()
+            return {"type": "device", "field": "model", "value": self.device["model"]}
 
         for rex, field in ((RE_HWCODE, "hwcode"), (RE_HWSUB, "hwsub"),
                            (RE_HWVER, "hwver"), (RE_SWVER, "swver"),

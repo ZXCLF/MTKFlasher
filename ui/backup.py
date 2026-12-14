@@ -183,6 +183,11 @@ def _guid_is_valid(g):
         set(g.replace("-", "").replace(" ", "")) != {"0"}
 
 
+def guid_is_valid(g):
+    """公开的 GUID 有效性判断（供恢复页判断是否需要强制校验）。"""
+    return _guid_is_valid(g)
+
+
 def disk_guid_from_pgpt(pgpt_path):
     """从 pgpt.bin 解析磁盘 GUID。
 
@@ -422,9 +427,18 @@ def load_gpt_backup(directory):
     missing = [os.path.basename(x) for x in (m, p, b) if not os.path.isfile(x)]
     if missing:
         raise BackupError("GPT 备份缺少：" + "、".join(missing))
-    with open(m, "r", encoding="utf-8") as f:
-        info = json.load(f)
-    if info.get("format") != GPT_FORMAT or int(info.get("version") or 0) != 1:
+    try:
+        with open(m, "r", encoding="utf-8") as f:
+            info = json.load(f)
+        if not isinstance(info, dict):
+            raise ValueError("gpt.json 不是对象")
+    except Exception as e:
+        raise BackupError("读取 gpt.json 失败：%s" % e)
+    try:
+        version = int(info.get("version") or 0)
+    except Exception:
+        version = -1
+    if info.get("format") != GPT_FORMAT or version != 1:
         raise BackupError("不支持的 GPT 备份格式")
     with open(p, "rb") as f:
         pdata = f.read()
@@ -542,9 +556,18 @@ def load_manifest(directory):
     path = os.path.join(directory, "manifest.json")
     if not os.path.isfile(path):
         raise BackupError("备份目录缺少 manifest.json")
-    with open(path, "r", encoding="utf-8") as f:
-        d = json.load(f)
-    if d.get("format") != FORMAT or int(d.get("version") or 0) != VERSION:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        if not isinstance(d, dict):
+            raise ValueError("manifest.json 不是对象")
+    except Exception as e:
+        raise BackupError("读取 manifest.json 失败：%s" % e)
+    try:
+        version = int(d.get("version") or 0)
+    except Exception:
+        version = -1
+    if d.get("format") != FORMAT or version != VERSION:
         raise BackupError("不支持的备份格式")
     items = []
     for x in d.get("items") or []:
@@ -581,10 +604,12 @@ def verify_backup(manifest, directory):
         if not os.path.isfile(path):
             errors.append("缺少文件：" + item.name)
             continue
+        if not item.sha256:
+            errors.append("清单缺少 SHA256：" + item.name)
+        elif sha256_file(path) != item.sha256:
+            errors.append("SHA256 不一致：" + item.name)
         if item.size and os.path.getsize(path) != item.size:
             errors.append("大小不一致：" + item.name)
-        if item.sha256 and sha256_file(path) != item.sha256:
-            errors.append("SHA256 不一致：" + item.name)
     return errors
 
 
@@ -609,6 +634,9 @@ def match_target(manifest, target):
     if manifest.model and target.get("model") and \
             manifest.model.upper() != str(target["model"]).upper():
         errors.append("机型不一致")
+    if manifest.platform and target.get("platform") and \
+            manifest.platform.upper() != str(target["platform"]).upper():
+        errors.append("平台/芯片不一致")
     return errors
 
 
