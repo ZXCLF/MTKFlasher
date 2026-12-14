@@ -318,12 +318,14 @@ def build_plan(pkg_dir: str, storage: str = "ufs"):
     return items, warnings
 
 
-def preflight(items):
+def preflight(items, expanded=None):
     """刷写前校验，返回 (errors, warnings)。
     errors 非空则拒绝刷写；warnings 仅提示。
     镜像存在、镜像 ≤ 分区大小、sparse 已展开、重复分区、boot 区镜像 ≤ 引导区容量。
+    expanded — 已展开为 raw 的分区名集合；这些项的 sparse 不再报错。
     """
     errors, warnings = [], []
+    expanded = set(expanded or ())
     seen = set()
     for it in items:
         if not it.selected:
@@ -335,7 +337,7 @@ def preflight(items):
         if not it.image or not os.path.isfile(it.image):
             errors.append("镜像不存在：%s" % it.name)
             continue
-        if it.sparse:
+        if it.sparse and it.name not in expanded:
             errors.append("%s 是 sparse 镜像且未展开，无法直接刷写" % it.name)
         # boot 区（preloader）走 wo 0x0 裸写、不 clamp 到引导区容量，镜像超过
         # 引导区实际大小会溢出覆盖相邻存储 => 硬砖。这是硬错误，直接拒绝刷写。
@@ -349,7 +351,8 @@ def preflight(items):
                     "裸写会溢出覆盖相邻存储，已拒绝刷写"
                     % (it.name, img_size, bk.PRELOADER_REGION_SIZE))
         # 镜像(展开后)大于分区：raw 镜像按实际字节数比；此处用镜像文件大小粗校
-        if it.size and os.path.getsize(it.image) > it.size and not it.sparse:
+        if it.size and os.path.getsize(it.image) > it.size \
+                and (not it.sparse or it.name in expanded):
             warnings.append("%s 镜像大于分区容量，请确认镜像正确" % it.name)
         if it.danger:
             warnings.append("%s：%s" % (it.name, it.danger))

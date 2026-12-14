@@ -469,7 +469,7 @@ class FlashPage(QWidget):
                 notify_error(self, "sparse 展开失败", "%s" % e)
                 return
 
-        errors, warns = fp.preflight(self._items)
+        errors, warns = fp.preflight(self._items, expanded=expand_map)
         # 只关心勾选项的 preflight 结果（build_commands 也只取勾选项）
         if errors:
             notify_error(self, "preflight 未通过", "\n".join(errors))
@@ -679,7 +679,7 @@ class FlashPage(QWidget):
                 self._set_busy(False)
                 return
 
-        errors, warns = fp.preflight(self._items)
+        errors, warns = fp.preflight(self._items, expanded=expand_map)
         if errors:
             notify_error(self, "preflight 未通过", "\n".join(errors))
             self._set_busy(False)

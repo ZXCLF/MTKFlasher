@@ -144,6 +144,18 @@ def test_preflight_rejects_sparse_selected():
     assert any("sparse" in e for e in errors)
 
 
+def test_preflight_accepts_expanded_sparse(tmp_path):
+    """展开成 raw 后，preflight 不应再报 sparse 未展开。"""
+    from ui.flash_plan import FlashItem
+    img = tmp_path / "system.img"
+    img.write_bytes(b"x" * 512)
+    it = FlashItem("system", str(img), 0x1000, True, None, "", set())
+    it.selected = True
+
+    errors, _ = fp.preflight([it], expanded={"system"})
+    assert not any("sparse" in e for e in errors), errors
+
+
 @needs_pkg
 def test_preflight_unselected_items_ignored():
     from ui.flash_plan import FlashItem
