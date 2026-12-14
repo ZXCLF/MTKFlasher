@@ -930,7 +930,9 @@ class MainWindow(FluentWindow):
         self.sm.state = AppState.WORKING
         self.lbl_op.setText(label)
         self._render_progress(0)
-        self.append_log("[server] %s\n" % " ".join(args))
+        # 命令参数约定为 str；这里再兜一层，避免某个调用方混入 int 时
+        # 在拼日志阶段就抛 TypeError（命令还没提交，界面会卡在"操作中"）。
+        self.append_log("[server] %s\n" % " ".join(str(a) for a in args))
 
         self._active_parser = self._srv_session.session
         self._srv_cb = cb

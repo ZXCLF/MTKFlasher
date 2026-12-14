@@ -473,7 +473,10 @@ def build_commands(items, expand_map=None, name_map=None):
         target = name_map.get(it.name, it.name)   # payload A/B：boot → boot_a/b
         if it.parttype:
             # preloader 等 boot 区分区：按地址裸写 0x0 + --parttype，不能按名 w
-            args = ["wo", "0x0", os.path.getsize(img), img, "--parttype", it.parttype]
+            # 参数必须是 str：worker 用 shlex.join、main 用 " ".join 拼日志，
+            # 混入 int（os.path.getsize 的返回值）会直接 TypeError。
+            args = ["wo", "0x0", str(os.path.getsize(img)), img,
+                    "--parttype", it.parttype]
         else:
             args = ["w", target, img]
         steps.append((args, it.name))

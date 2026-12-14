@@ -442,7 +442,8 @@ class MtkServerSession(QThread):
             # READY 且空闲：取下一条命令写入 stdin
             if self._ready and self._current is None and not self._cmdq.empty():
                 cid, args, timeout = self._cmdq.get()
-                line = "%s\t%s\n" % (cid, shlex.join(args))
+                # shlex.join 只接受 str；args 由 GUI 组装，这里按契约兜底转换。
+                line = "%s\t%s\n" % (cid, shlex.join([str(a) for a in args]))
                 try:
                     self.proc.stdin.write(line.encode("utf-8"))
                     self.proc.stdin.flush()

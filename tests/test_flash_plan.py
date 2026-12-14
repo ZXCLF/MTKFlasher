@@ -201,3 +201,33 @@ def test_backup_covers_slot_aware():
     assert fp.backup_covers("boot", ["boot_a", "vbmeta_a"])
     assert fp.backup_covers("boot_a", ["boot_a"])
     assert not fp.backup_covers("system", ["boot_a"])
+
+
+# ---------------- build_commands：命令参数必须是 str ----------------
+# worker 用 shlex.join(args)、main 用 " ".join(args) 拼日志，两者都只接受 str。
+# 早期 preloader 分支把 os.path.getsize() 的 int 塞进 args，命令在发出前就抛
+# TypeError，界面停在"操作中"——这条测试锁死该不变量。
+
+def test_build_commands_preloader_args_are_str(tmp_path):
+    img = tmp_path / "preloader_a.bin"
+    img.write_bytes(b"x" * 1024)
+    it = fp.FlashItem("preloader_a", str(img), 0x500000, False, "boot1", "", set())
+    it.selected = True
+
+    steps = fp.build_commands([it])
+    assert steps, "preloader 项应生成一条裸写命令"
+    args, label = steps[0]
+    assert label == "preloader_a"
+    assert args[0] == "wo"
+    assert all(isinstance(a, str) for a in args), args
+
+
+def test_build_commands_named_args_are_str(tmp_path):
+    img = tmp_path / "boot.img"
+    img.write_bytes(b"x" * 512)
+    it = fp.FlashItem("boot", str(img), 0x1000, False, None, "", set())
+    it.selected = True
+
+    args, _label = fp.build_commands([it])[0]
+    assert args == ["w", "boot", str(img)]
+    assert all(isinstance(a, str) for a in args), args
