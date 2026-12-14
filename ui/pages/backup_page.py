@@ -19,7 +19,7 @@ from ..fluent import (
     BodyLabel, HintCard, ToolTipFilter, ToolTipPosition,
 )
 
-from .. import backup, config, theme
+from .. import backup, config, tasks, theme
 
 
 def _hsize(n):
@@ -379,61 +379,72 @@ class BackupPage(QWidget):
             self.main.append_log(
                 "[备份] 可选 preloader 引导区读取失败，已继续生成 manifest：%s\n"
                 % "、".join(label for _rc, label in optional_failed))
+        # 重建 SGPT + 逐分区 SHA256 + manifest 是 GB 级重活，放后台线程；
+        # 同步做会让窗口在备份收尾阶段假死数分钟。
+        self.lbl_backup.setText("正在生成清单（校验 SHA256）…")
+        worker = tasks.FuncWorker(lambda: self._write_manifest(out, sel))
+        self.main.setEnabled(False)
         try:
-            # GPT 备份（primary.bin/backup.bin/gpt.json，含双份 SHA256 + disk_guid）
-            gpt_dir = os.path.join(out, "gpt")
-            primary_path = os.path.join(gpt_dir, "primary.bin")
-            backup_path = os.path.join(gpt_dir, "backup.bin")
-            # 备份 GPT 未从设备读（部分 UFS 越界读不到），在本地由主 GPT 重建
-            total_sectors = int(self.main.device_meta.get("total_sectors") or 0)
-            with open(primary_path, "rb") as f:
-                bdata = backup.rebuild_sgpt_from_pgpt(f.read(), total_sectors)
-            with open(backup_path, "wb") as f:
-                f.write(bdata)
-            gpt_info = backup.save_gpt_backup(
-                gpt_dir,
-                primary_path,
-                backup_path,
-                self.main.device_meta)
-            # 分区清单（含每分区 SHA256）
-            parts = [{"name": r["name"], "start_lba": r["start_lba"],
-                      "size_bytes": os.path.getsize(os.path.join(
-                          out, backup.safe_filename(r["name"])))}
-                     for r in sel]
-            meta = dict(self.main.device_meta)
-            meta["disk_guid"] = gpt_info.get("disk_guid", "")
-            m = backup.make_manifest(meta, parts, out, gpt={
-                "dir": "gpt", "disk_guid": gpt_info.get("disk_guid", "")})
-            # preloader 引导区镜像纳入 manifest：每槽一项，parttype 记在 group。
-            # 命名 preloader_raw_boot1/boot2，恢复时可识别为「boot 区裸镜像」，
-            # 用 wo --parttype 刷当前激活槽（不能按名 w，user 区 GPT 无此分区）。
-            if getattr(self, "_backup_pre", False):
-                missing_pre = []
-                for boot in ("boot1", "boot2"):
-                    fn = backup.PRELOADER_RAW_PREFIX + boot + ".bin"
-                    p = os.path.join(out, fn)
-                    if os.path.isfile(p) and os.path.getsize(p) > 0:
-                        m.items.append(backup.BackupItem(
-                            name=backup.PRELOADER_RAW_PREFIX + boot,
-                            file=fn, size=os.path.getsize(p),
-                            sha256=backup.sha256_file(p),
-                            group=boot))
-                    else:
-                        missing_pre.append(boot)
-                m.notes.append("含 preloader 引导区备份（boot1/boot2），"
-                               "恢复时写当前激活槽对应的 boot 区。")
-                if missing_pre:
-                    m.notes.append("preloader 引导区未备份成功：%s"
-                                   % "、".join(missing_pre))
-            backup.save_manifest(m, out)
-        except Exception as e:
+            outcome = tasks.wait_for(worker)
+        finally:
+            self.main.setEnabled(True)
+        if not outcome["ok"]:
             self.lbl_backup.setText("manifest 生成失败")
-            notify_error(self, "备份清单失败", str(e))
+            notify_error(self, "备份清单失败", outcome["error"])
             return
         self.lbl_backup.setText("备份完成：%s（%d 个分区）" % (out, len(sel)))
         notify_success(
             self, "备份完成", "目录：\n%s\n\n分区：%d\n含 GPT 备份与 manifest.json"
             % (out, len(sel)))
+
+    def _write_manifest(self, out, sel):
+        """备份收尾的纯 IO 部分（在后台线程执行，不碰 Qt）。"""
+        # GPT 备份（primary.bin/backup.bin/gpt.json，含双份 SHA256 + disk_guid）
+        gpt_dir = os.path.join(out, "gpt")
+        primary_path = os.path.join(gpt_dir, "primary.bin")
+        backup_path = os.path.join(gpt_dir, "backup.bin")
+        # 备份 GPT 未从设备读（部分 UFS 越界读不到），在本地由主 GPT 重建
+        total_sectors = int(self.main.device_meta.get("total_sectors") or 0)
+        with open(primary_path, "rb") as f:
+            bdata = backup.rebuild_sgpt_from_pgpt(f.read(), total_sectors)
+        with open(backup_path, "wb") as f:
+            f.write(bdata)
+        gpt_info = backup.save_gpt_backup(
+            gpt_dir,
+            primary_path,
+            backup_path,
+            self.main.device_meta)
+        # 分区清单（含每分区 SHA256）
+        parts = [{"name": r["name"], "start_lba": r["start_lba"],
+                  "size_bytes": os.path.getsize(os.path.join(
+                      out, backup.safe_filename(r["name"])))}
+                 for r in sel]
+        meta = dict(self.main.device_meta)
+        meta["disk_guid"] = gpt_info.get("disk_guid", "")
+        m = backup.make_manifest(meta, parts, out, gpt={
+            "dir": "gpt", "disk_guid": gpt_info.get("disk_guid", "")})
+        # preloader 引导区镜像纳入 manifest：每槽一项，parttype 记在 group。
+        # 命名 preloader_raw_boot1/boot2，恢复时可识别为「boot 区裸镜像」，
+        # 用 wo --parttype 刷当前激活槽（不能按名 w，user 区 GPT 无此分区）。
+        if getattr(self, "_backup_pre", False):
+            missing_pre = []
+            for boot in ("boot1", "boot2"):
+                fn = backup.PRELOADER_RAW_PREFIX + boot + ".bin"
+                p = os.path.join(out, fn)
+                if os.path.isfile(p) and os.path.getsize(p) > 0:
+                    m.items.append(backup.BackupItem(
+                        name=backup.PRELOADER_RAW_PREFIX + boot,
+                        file=fn, size=os.path.getsize(p),
+                        sha256=backup.sha256_file(p),
+                        group=boot))
+                else:
+                    missing_pre.append(boot)
+            m.notes.append("含 preloader 引导区备份（boot1/boot2），"
+                           "恢复时写当前激活槽对应的 boot 区。")
+            if missing_pre:
+                m.notes.append("preloader 引导区未备份成功：%s"
+                               % "、".join(missing_pre))
+        backup.save_manifest(m, out)
 
     # ---------------- 恢复
     def _restore(self):
@@ -447,11 +458,18 @@ class BackupPage(QWidget):
         except backup.BackupError as e:
             notify_error(self, "恢复被拒绝", str(e))
             return
+        # 逐分区 SHA256 是 GB 级重活：放后台线程，避免恢复前窗口假死。
+        self.lbl_restore.setText("正在校验备份文件（SHA256）…")
+        worker = tasks.FuncWorker(lambda: backup.verify_backup(m, d))
+        self.main.setEnabled(False)
         try:
-            errs = backup.verify_backup(m, d)
-        except Exception as e:
-            notify_error(self, "恢复被拒绝", str(e))
+            outcome = tasks.wait_for(worker)
+        finally:
+            self.main.setEnabled(True)
+        if not outcome["ok"]:
+            notify_error(self, "恢复被拒绝", outcome["error"])
             return
+        errs = outcome["result"]
         if errs:
             notify_error(self, "恢复被拒绝",
                                  "备份文件校验失败：\n" + "\n".join(errs[:8]))

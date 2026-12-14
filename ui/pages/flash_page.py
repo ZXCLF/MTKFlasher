@@ -17,7 +17,7 @@ import os
 import shutil
 import tempfile
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QHeaderView, QTableWidgetItem, QVBoxLayout,
     QWidget,
@@ -28,7 +28,7 @@ from ..fluent import (
     Card, BodyLabel, HintCard, FlowLayout,
 )
 
-from .. import config, theme
+from .. import config, tasks, theme
 from .. import flash_plan as fp
 from .. import sparse
 from .. import payload as pl
@@ -42,6 +42,33 @@ def _hsize(n):
             return ("%.0f %s" if u == "B" else "%.2f %s") % (n, u)
         n /= 1024
     return "%.2f GB" % n
+
+
+class SparseExpandWorker(QThread):
+    """后台把 sparse 镜像串行展开成 raw（GB 级展开不再冻结界面）。"""
+
+    progress = Signal(int, int, str)   # (done, total, 分区名)
+    done = Signal(bool, object, str)   # (ok, (临时目录, {分区名: raw 路径}), 错误)
+
+    def __init__(self, items, parent=None):
+        super().__init__(parent)
+        self.items = list(items)
+
+    def run(self):
+        expand_dir = tempfile.mkdtemp(prefix="mtkflash_sparse_")
+        try:
+            mapping = {}
+            total = len(self.items)
+            for i, it in enumerate(self.items):
+                dst = os.path.join(expand_dir, "raw_%s.img" % it.name)
+                self.progress.emit(i, total, it.name)
+                sparse.expand(it.image, dst)
+                mapping[it.name] = dst
+            self.progress.emit(total, total, "")
+            self.done.emit(True, (expand_dir, mapping), "")
+        except Exception as e:
+            shutil.rmtree(expand_dir, ignore_errors=True)
+            self.done.emit(False, None, str(e))
 
 
 class FlashPage(QWidget):
@@ -64,6 +91,7 @@ class FlashPage(QWidget):
         self._payload_source = ""
         self._payload_dir = None  # payload 解包的临时目录
         self._extract_worker = None
+        self._expand_worker = None   # sparse 后台展开（GB 级，避免冻结界面）
         self._allowed = set()     # 最近一次 set_enabled 传入的可用操作集
         self._name_map = {}       # payload A/B：原分区名 → 设备 GPT 实际名（boot→boot_a）
         self._build()
@@ -508,16 +536,41 @@ class FlashPage(QWidget):
                                done=self._on_flash_done)
 
     def _expand_sparse(self, sparse_items):
-        """把 sparse 镜像串行展开到临时目录（避免并发放大磁盘峰值），返回 {分区名: raw路径}。"""
-        expand_map = {}
-        self._expand_dir = tempfile.mkdtemp(prefix="mtkflash_sparse_")
-        for it in sparse_items:
-            dst = os.path.join(self._expand_dir, "raw_%s.img" % it.name)
-            self.main.append_log("[scatter] 展开 sparse：%s → %s\n"
-                                 % (os.path.basename(it.image), it.name))
-            sparse.expand(it.image, dst)
-            expand_map[it.name] = dst
-        return expand_map
+        """把 sparse 镜像串行展开到临时目录（后台线程，界面保持响应）。
+
+        返回 {分区名: raw 路径}；失败抛 RuntimeError。展开期间禁用主窗口，
+        避免嵌套事件循环里再发起设备操作。
+        """
+        worker = SparseExpandWorker(sparse_items, self)
+        self._expand_worker = worker
+        self._set_busy(True)
+        worker.progress.connect(self._on_expand_progress)
+        self.main.setEnabled(False)
+        try:
+            outcome = tasks.wait_for(worker)
+        finally:
+            self.main.setEnabled(True)
+            self._expand_worker = None
+            self._set_busy(False)
+        if not outcome["ok"]:
+            raise RuntimeError(outcome["error"] or "sparse 展开失败")
+        expand_dir, mapping = outcome["result"]
+        if self._closing:
+            # 关窗时正在展开：临时目录由 cleanup_temp 统一清理，别再继续刷写。
+            self._expand_dir = expand_dir
+            self.cleanup_temp()
+            raise RuntimeError("已中止")
+        self._expand_dir = expand_dir
+        return mapping
+
+    def _on_expand_progress(self, done, total, name):
+        if name:
+            self.lbl_status.setText("正在展开 sparse：%s（%d/%d）"
+                                    % (name, done + 1, total))
+            self.main.append_log("[scatter] 展开 sparse：%s（%d/%d）\n"
+                                 % (name, done + 1, total))
+        else:
+            self.lbl_status.setText("sparse 展开完成（%d 个）" % total)
 
     def _device_gpt_names(self):
         """取设备 GPT 分区名集合（连接/读取分区表后由 session 解析得到）。
@@ -638,7 +691,8 @@ class FlashPage(QWidget):
 
     def is_busy(self):
         """是否有 payload 解包任务在跑（供主窗口关闭前判断）。"""
-        return self._extract_worker is not None
+        return (self._extract_worker is not None
+                or self._expand_worker is not None)
 
     def shutdown(self):
         """退出前取消解包，返回 True 表示线程已结束。
@@ -653,6 +707,12 @@ class FlashPage(QWidget):
             if not w.wait(8000):
                 return False
             self._extract_worker = None
+        ew = self._expand_worker
+        if ew is not None:
+            # sparse 展开没有取消检查点，只能等它自己结束
+            if not ew.wait(8000):
+                return False
+            self._expand_worker = None
         self._set_busy(False)
         return True
 
