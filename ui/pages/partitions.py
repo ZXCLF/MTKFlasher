@@ -572,16 +572,22 @@ class PartitionPage(QWidget):
             return
         # 引导区容量硬校验：--parttype boot1/boot2 走裸写（从偏移 0 顺序写、不
         # clamp 到引导区实际容量），镜像超过引导区大小会溢出覆盖相邻存储 => 硬砖。
-        # 引导区真实容量 4MB（实测，见 backup.PRELOADER_REGION_SIZE），与 scatter
-        # 标的 partition_size（常写 5MB）无关。超限直接拒绝，不给确认机会。
+        # 优先用 DA 上报的实际容量；未探测到时退回 4MB 并明确告警。
         img_size = os.path.getsize(img)
-        if img_size > bk.PRELOADER_REGION_SIZE:
+        region_size = bk.preloader_region_size(self.main.device_meta, boot)
+        if not region_size:
+            region_size = bk.PRELOADER_REGION_SIZE
+            notify_warning(
+                self, "引导区容量未知",
+                "未从 DA 获取到 %s 的实际容量，暂按 4MB 校验。\n"
+                "若本机 boot 区小于 4MB，写入仍有溢出风险，请确认镜像大小。" % boot)
+        if img_size > region_size:
             notify_error(self, "镜像超过引导区容量，已拒绝写入",
                          "所选镜像 %s 为 %d 字节，超过引导区 %s 的容量（%d 字节）。\n"
                          "裸写会溢出覆盖相邻存储导致硬砖，请确认镜像是本机 "
                          "preloader（正常约 1–2MB）。"
                          % (os.path.basename(img), img_size, boot,
-                            bk.PRELOADER_REGION_SIZE))
+                            region_size))
             return
         if not self._confirm(
                 "危险：写入 preloader（%s）" % boot,

@@ -156,6 +156,21 @@ def test_preflight_accepts_expanded_sparse(tmp_path):
     assert not any("sparse" in e for e in errors), errors
 
 
+def test_preflight_uses_da_boot_size(tmp_path):
+    """DA 上报的 boot 区容量应优先于默认 4MB。"""
+    from ui.flash_plan import FlashItem
+    img = tmp_path / "preloader.bin"
+    img.write_bytes(b"x" * 0x180000)          # 1.5MB
+    it = FlashItem("preloader_a", str(img), 0x500000, False, "boot1", "", set())
+    it.selected = True
+
+    errors, _ = fp.preflight([it], boot_sizes={"boot1_size": 0x100000})
+    assert any("超过引导区容量" in e for e in errors), errors
+
+    errors, _ = fp.preflight([it], boot_sizes={"boot1_size": 0x200000})
+    assert not any("引导区" in e for e in errors), errors
+
+
 @needs_pkg
 def test_preflight_unselected_items_ignored():
     from ui.flash_plan import FlashItem

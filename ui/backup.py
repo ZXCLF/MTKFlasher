@@ -257,6 +257,21 @@ PRELOADER_RAW_PREFIX = "preloader_raw_"
 PRELOADER_REGION_SIZE = 0x400000
 
 
+def preloader_region_size(meta, boot):
+    """返回 DA 探测到的 boot1/boot2 实际容量；未知返回 0。
+
+    meta 里的键由 server 的 @@MTKFLASH_STORAGE@@ 上报：
+    server 已按 EMMC/UFS、XML/legacy DA 折算成 boot1_size / boot2_size。
+    """
+    key = {"boot1": "boot1_size", "boot2": "boot2_size"}.get(str(boot or ""))
+    if not key:
+        return 0
+    try:
+        return max(0, int((meta or {}).get(key) or 0))
+    except Exception:
+        return 0
+
+
 def is_preloader_raw(name):
     """判断是否 preloader 引导区备份项（preloader_raw_boot1/boot2）。"""
     return str(name or "").startswith(PRELOADER_RAW_PREFIX)

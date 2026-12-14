@@ -732,6 +732,11 @@ class MainWindow(FluentWindow):
                 self.worker._kill_tree()
             except Exception:
                 pass
+        # server 已杀，FlashPage 的 raw 临时文件不再被写；若还在 payload 解包
+        # 则保留目录，等解包线程自己的 done 回调清理。
+        flash = getattr(self, "tab_flash", None)
+        if flash is not None and not flash.is_busy():
+            flash.cleanup_temp()
         # 复位忙碌状态与 UI（server 被杀不会走正常 done 收尾）
         self.busy = False
         self.sm.state = AppState.IDLE
@@ -830,6 +835,7 @@ class MainWindow(FluentWindow):
         srv.line.connect(self.append_log)
         srv.line.connect(self.tab_gpt.on_log_line)
         srv.storage.connect(self.tab_gpt.on_storage_detected)   # DA 探测的存储类型回填
+        srv.boot_sizes.connect(self.on_boot_sizes)               # boot1/boot2 实际容量
         srv.progress.connect(self.on_progress)
         srv.device.connect(self.on_device)
         srv.partition.connect(self.tab_part.on_partition)
@@ -849,11 +855,7 @@ class MainWindow(FluentWindow):
                 self.tab_part.load_session(p)
                 self.tab_backup.refresh()
             if p is not None and p.sector_size:
-                self.device_meta = {
-                    "sector_size": p.sector_size,
-                    "total_sectors": p.total_sectors,
-                    "disk_size": p.disk_size,
-                }
+                self._update_device_meta(p)
                 if p.disk_size:
                     self.tab_gpt.on_disk_detected(p.disk_size)
             return
@@ -941,6 +943,29 @@ class MainWindow(FluentWindow):
         if key in self.kv:
             self.kv[key].setText(str(ev["value"]))   # kv 存的是值列 QTableWidgetItem
 
+    def on_boot_sizes(self, boot1, boot2):
+        """保存 DA 探测到的 boot1/boot2 实际容量，供备份/刷写校验使用。"""
+        if boot1:
+            self.device_meta["boot1_size"] = int(boot1)
+        if boot2:
+            self.device_meta["boot2_size"] = int(boot2)
+
+    def _update_device_meta(self, parser):
+        """合并解析到的设备元数据，保留 boot 区容量等异步字段。"""
+        if parser is None:
+            return
+        if parser.sector_size:
+            self.device_meta.update({
+                "sector_size": parser.sector_size,
+                "total_sectors": parser.total_sectors,
+                "disk_size": parser.disk_size,
+            })
+        device = getattr(parser, "device", {}) or {}
+        if device.get("chip"):
+            self.device_meta["platform"] = device["chip"]
+        if device.get("model"):
+            self.device_meta["model"] = device["model"]
+
     def on_done(self, rc, timed_out, cb=None):
         self.busy = False
         self._after_command(rc, timed_out,
@@ -976,11 +1001,7 @@ class MainWindow(FluentWindow):
             self.tab_backup.refresh()
         # 持久化设备元数据（备份/恢复的目标匹配校验要用：扇区/容量）
         if parser and parser.sector_size:
-            self.device_meta = {
-                "sector_size": parser.sector_size,
-                "total_sectors": parser.total_sectors,
-                "disk_size": parser.disk_size,
-            }
+            self._update_device_meta(parser)
         # 回填 GPT 页磁盘容量（来自 "Total disk size"，供生成 GPT 镜像用实际容量）
         if parser and parser.disk_size:
             self.tab_gpt.on_disk_detected(parser.disk_size)

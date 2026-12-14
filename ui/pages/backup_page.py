@@ -328,13 +328,19 @@ class BackupPage(QWidget):
         # 裸读 boot1(A 槽)/boot2(B 槽)。两个槽都读，恢复时再按激活槽选一个刷。
         self._backup_pre = bool(self.chk_preloader.isChecked())
         if self._backup_pre:
-            pre_len = hex(backup.PRELOADER_REGION_SIZE)
             for boot in ("boot1", "boot2"):
+                region_size = backup.preloader_region_size(dm, boot)
+                if not region_size:
+                    region_size = backup.PRELOADER_REGION_SIZE
+                    self.main.append_log(
+                        "[备份] 未获取到 %s 实际容量，按 4MB 读取\n" % boot)
+                pre_len = hex(region_size)
                 fn = backup.PRELOADER_RAW_PREFIX + boot + ".bin"
                 steps.append((
                     ["ro", "0x0", pre_len,
                      os.path.join(out, fn), "--parttype", boot],
-                    "preloader 引导区 %s" % boot))
+                    "preloader 引导区 %s" % boot,
+                    True))   # 单槽不存在/读失败不应毁掉整次备份
         else:
             self._backup_pre = False
         self._backup_out = out
@@ -348,10 +354,25 @@ class BackupPage(QWidget):
     def _backup_done(self, results):
         out = self._backup_out
         sel = self._backup_sel
-        if not results or any(rc != 0 for rc, _ in results):
+        if not results:
             self.lbl_backup.setText("备份失败")
-            notify_error(self, "备份失败", "至少一项读取失败，请看日志。")
+            notify_error(self, "备份失败", "没有收到任何备份步骤结果，请看日志。")
             return
+        required_failed = [(rc, label) for rc, label in results
+                           if rc != 0 and not label.startswith("preloader 引导区")]
+        optional_failed = [(rc, label) for rc, label in results
+                           if rc != 0 and label.startswith("preloader 引导区")]
+        if required_failed:
+            self.lbl_backup.setText("备份失败")
+            notify_error(self, "备份失败",
+                         "以下关键步骤读取失败，未生成 manifest：\n"
+                         + "\n".join("%s（退出码 %s）" % (label, rc)
+                                     for rc, label in required_failed[:8]))
+            return
+        if optional_failed:
+            self.main.append_log(
+                "[备份] 可选 preloader 引导区读取失败，已继续生成 manifest：%s\n"
+                % "、".join(label for _rc, label in optional_failed))
         try:
             # GPT 备份（primary.bin/backup.bin/gpt.json，含双份 SHA256 + disk_guid）
             gpt_dir = os.path.join(out, "gpt")
@@ -381,6 +402,7 @@ class BackupPage(QWidget):
             # 命名 preloader_raw_boot1/boot2，恢复时可识别为「boot 区裸镜像」，
             # 用 wo --parttype 刷当前激活槽（不能按名 w，user 区 GPT 无此分区）。
             if getattr(self, "_backup_pre", False):
+                missing_pre = []
                 for boot in ("boot1", "boot2"):
                     fn = backup.PRELOADER_RAW_PREFIX + boot + ".bin"
                     p = os.path.join(out, fn)

@@ -15,6 +15,7 @@ from mtkclient.Library.meta import META
 from mtkclient.Library.utils import getint
 from mtkclient.Library.gui_utils import LogBase, logsetup, progress
 from mtkclient.config.mtk_config import MtkConfig
+from mtkclient.config.brom_config import DAmodes
 from mtkclient.Library.error import ErrorHandler
 from mtkclient.Library.DA.mtk_da_handler import DaHandler
 from mtkclient.Library.Partitions.gpt import GptSettings
@@ -501,8 +502,26 @@ class Main(metaclass=LogBase):
                 _ft = getattr(_st, "flashtype", None) or ""
                 _ps = (getattr(mtk.daloader.daconfig, "pagesize", None)
                        or getattr(mtk.config, "pagesize", None) or 0)
-                print("@@MTKFLASH_STORAGE %s %s@@"
-                      % (_ft, hex(int(_ps)) if _ps else "0x0"), flush=True)
+                # boot1/boot2 硬件区实际容量：preloader 裸写前必须按这个上限
+                # 校验，不能再用固定 4MB。XML DA 的 UFS boot1/boot2 是
+                # LUA0/LUA1（lu0/lu1），legacy DA 是 LU1/LU2。
+                _xml = getattr(mtk.config.chipconfig, "damode", None) == DAmodes.XML
+                _b1 = _b2 = 0
+                if _ft == "emmc":
+                    _emmc = getattr(_st, "emmc", None)
+                    _b1 = getattr(_emmc, "boot1_size", 0) or 0
+                    _b2 = getattr(_emmc, "boot2_size", 0) or 0
+                elif _ft == "ufs":
+                    _ufs = getattr(_st, "ufs", None)
+                    if _xml:
+                        _b1 = getattr(_ufs, "lu0_size", 0) or 0
+                        _b2 = getattr(_ufs, "lu1_size", 0) or 0
+                    else:
+                        _b1 = getattr(_ufs, "lu1_size", 0) or 0
+                        _b2 = getattr(_ufs, "lu2_size", 0) or 0
+                print("@@MTKFLASH_STORAGE %s %s %s %s@@"
+                      % (_ft, hex(int(_ps)) if _ps else "0x0",
+                         hex(int(_b1)), hex(int(_b2))), flush=True)
             except Exception:
                 pass
             print("@@MTKFLASH_READY@@", flush=True)

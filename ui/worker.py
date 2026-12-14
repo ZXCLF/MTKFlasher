@@ -208,6 +208,7 @@ class MtkServerSession(QThread):
     device = Signal(dict)
     partition = Signal(dict)
     storage = Signal(str, int)   # (flashtype, sector_size) 从 DA 探测结果回填 GUI
+    boot_sizes = Signal(int, int)  # boot1/boot2 硬件区实际容量（0 = 未探测到）
     done = Signal(int, str, bool)
 
     def __init__(self, base_args, kind="connect", parent=None):
@@ -309,20 +310,25 @@ class MtkServerSession(QThread):
                 self._ready = True
                 continue
             if kind == "STORAGE":
-                # payload: "<flashtype> <pagesize_hex>"；换算成 (存储类型, 扇区)
+                # payload: "<flashtype> <pagesize_hex> [boot1_hex boot2_hex]"；
+                # 后两个是 DA 探测的 boot 区容量，旧 server 只发前两个也兼容。
                 # UFS 扇区=block_size（4096/512），EMMC 固定 512，其它按 512。
                 parts = payload.split()
                 ft = parts[0].lower() if parts else ""
                 try:
                     ps = int(parts[1], 16) if len(parts) > 1 else 0
+                    b1 = int(parts[2], 16) if len(parts) > 2 else 0
+                    b2 = int(parts[3], 16) if len(parts) > 3 else 0
                 except Exception:
-                    ps = 0
+                    ps = b1 = b2 = 0
                 if ft == "ufs":
                     sector = ps if ps in (512, 4096) else 4096
                 else:
                     sector = 512
                 if ft:
                     self.storage.emit(ft, sector)
+                if b1 or b2:
+                    self.boot_sizes.emit(b1, b2)
                 continue
             if kind == "FATAL":
                 self._emit_text("\n[SERVER] " + payload + "\n")
