@@ -5,6 +5,7 @@
 纯逻辑、不依赖 Qt，便于单独测试。
 """
 import re
+from collections import deque
 
 # ---------------- 输出清洗 ----------------
 RE_ANSI = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
@@ -116,7 +117,7 @@ class Session(object):
         self.partition_count = 0
         self.errors = []
         self.warnings = []
-        self.raw_lines = []
+        self.raw_lines = deque(maxlen=MAX_RAW_LINES)
         self.current_step = None
         self.finished_ok = False
         self.failed = False
@@ -175,8 +176,6 @@ class Session(object):
         if not raw.strip():
             return None
         self.raw_lines.append(raw)
-        if len(self.raw_lines) > MAX_RAW_LINES:
-            del self.raw_lines[:len(self.raw_lines) - MAX_RAW_LINES]
         s = raw.strip()
 
         # 进度百分比（上传/读写阶段）
