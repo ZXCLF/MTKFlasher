@@ -18,9 +18,11 @@ import json
 import os
 import queue
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -174,6 +176,7 @@ class SuperPage(QWidget):
         super().__init__()
         self.main = main
         self._worker = None
+        self._pack_cwd = None     # 合成子进程的工作目录（工具在 cwd 建 .temp）
         self._closing = False
         self._super_img = ""      # 最近一次合成/检测到的可用 super.img
         self._def_info = None     # 解析出的 super_def 摘要
@@ -450,19 +453,25 @@ class SuperPage(QWidget):
         """
         if self.rb_full.isChecked():
             ota = self.in_ota.text().strip()
-            return os.path.join(ota, "super.img") if ota else ""
+            return os.path.join(os.path.abspath(ota), "super.img") if ota else ""
         pkg = pkg or self.in_pkg.text().strip()
         return os.path.join(pkg, "IMAGES", "super.img")
 
     def _build_args(self):
         """构造 oplus_super_packer 命令行参数，并推算输出 super.img 路径。
         """
-        pkg = self.in_pkg.text().strip()
+        # 子进程在独立临时目录里跑（工具会在 cwd 建/删 .temp），所以 --path
+        # 等必须传绝对路径，否则相对路径会相对临时目录解析。
+        pkg = os.path.abspath(self.in_pkg.text().strip())
         args = ["--path", pkg]
         out = self._expected_out(pkg)
         if self.rb_full.isChecked():
-            ota = self.in_ota.text().strip()
-            if not ota or not os.path.isdir(ota):
+            ota_text = self.in_ota.text().strip()
+            if not ota_text:
+                notify_warning(self, "提示", "fullota 模式需填写有效的 FULL_OTA 目录。")
+                return None
+            ota = os.path.abspath(ota_text)
+            if not os.path.isdir(ota):
                 notify_warning(self, "提示", "fullota 模式需填写有效的 FULL_OTA 目录。")
                 return None
             args += ["--fullota", ota]
@@ -475,10 +484,10 @@ class SuperPage(QWidget):
             args.append("--abab")
         pre = self.in_preload.text().strip()
         if pre:
-            args += ["--preload", pre]
+            args += ["--preload", os.path.abspath(pre)]
         com = self.in_company.text().strip()
         if com:
-            args += ["--company", com]
+            args += ["--company", os.path.abspath(com)]
         return args, out
 
     def _start_pack(self):
@@ -516,7 +525,11 @@ class SuperPage(QWidget):
                              % (config.PYTHON_EXE, " ".join(_q(a) for a in args)))
         self._set_busy(True)
         self.lbl_status.setText("正在合成…（详见运行日志）")
-        self._worker = SuperPackerWorker(args, cwd=pkg)
+        # 不在固件包目录里建 .temp（只读包会失败，也会污染用户目录）；
+        # 用 data/ 下的临时目录，结束后连同 .temp 一起删。
+        config.ensure_dirs()
+        self._pack_cwd = tempfile.mkdtemp(prefix="mtksuper_", dir=config.WORK)
+        self._worker = SuperPackerWorker(args, cwd=self._pack_cwd)
         self._worker.line.connect(self._on_line)
         self._worker.done.connect(self._on_done)
         self._worker.start()
@@ -525,6 +538,7 @@ class SuperPage(QWidget):
         self.main.append_log(text if text.endswith("\n") else text + "\n")
 
     def _on_done(self, rc, _out, timed_out):
+        self._cleanup_pack_cwd()
         self._set_busy(False)
         self._worker = None
         if self._closing:
@@ -541,6 +555,13 @@ class SuperPage(QWidget):
             self.lbl_status.setText(
                 "合成失败（%s）。详见运行日志。" % ("超时" if timed_out else "退出码 %d" % rc))
             notify_error(self, "合成失败", "退出码 %d，详见运行日志。" % rc)
+
+    def _cleanup_pack_cwd(self):
+        """删除合成用的临时工作目录（工具在里面建 .temp）。"""
+        cwd = self._pack_cwd
+        self._pack_cwd = None
+        if cwd:
+            shutil.rmtree(cwd, ignore_errors=True)
 
     def _abort(self):
         if self._worker is not None:
@@ -566,6 +587,7 @@ class SuperPage(QWidget):
             if not w.wait(3000):
                 return False
         self._worker = None
+        self._cleanup_pack_cwd()
         self._set_busy(False)
         return True
 
