@@ -41,7 +41,8 @@ def prepare(unit, start, size, filename, write=False):
 
     unit     — USER / BOOT_1 / BOOT_2（决定 --parttype）
     start    — 起始绝对地址（hex 字符串或 int）
-    size     — 字节数（hex 字符串或 int），必须 0 < size <= 16MB
+    size     — 字节数（hex 字符串或 int），必须 > 0；超过 SOFT_LIMIT(16MB)
+               只由调用方提示耗时与风险，本函数不阻止
     filename — 读取的输出文件 / 写入的源文件（绝对路径）
     write    — False=读取（ro），True=写入（wo）
 
