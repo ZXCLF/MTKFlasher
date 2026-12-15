@@ -350,8 +350,8 @@ class SuperPage(QWidget):
 
     def _browse_out(self, lineedit, title):
         cur = lineedit.text().strip() or config.WORK
-        _ok, f = theme.file_dialog(self, title, cur, mode="open",
-                                   name_filter="镜像 (*.img *.bin);;All (*)")
+        _ok, f, _filt = theme.file_dialog(self, title, cur, mode="open",
+                                          name_filter="镜像 (*.img *.bin);;All (*)")
         if f:
             lineedit.setText(f)
 
