@@ -847,7 +847,12 @@ class MainWindow(FluentWindow):
             # break、正在收尾）时，复用会让 submit() 的命令进 _cmdq 却无人消费、
             # done 永不发出，busy 永久卡死（M2）。故等待线程真正结束，再走下方
             # "断开信号+重建"分支拿到一个全新会话。
-            if srv.proc is not None and srv.proc.poll() is None:
+            # 同理必须排除 _stop：stop() 置位后 run() 的循环条件 `while not _stop`
+            # 立即退出，不再消费 _cmdq；而 _stop 一旦置位永不复位，所以被停止过的
+            # 会话即使子进程还没被回收也不能复用——abort() 后立刻再点一次就会
+            # 撞上这个窗口，命令入队无人执行，界面卡在"操作中"。
+            if (srv.proc is not None and srv.proc.poll() is None
+                    and not srv._stop):
                 self._warn_if_base_args_changed(port_override)
                 return True
         # 旧会话已停止（中止/异常结束）：断开信号并回收，避免重复连接与泄漏。
