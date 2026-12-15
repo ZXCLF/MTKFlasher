@@ -361,7 +361,7 @@ class GptPage(QWidget):
 
         self._resolved = resolved
         self._sector = sector
-        self._disk_bytes = disk_bytes
+        self._disk_total = disk_bytes
         self._fill_table(resolved, sector)
         self.lbl_pgpt.setText("Patch 完成：保留 %d 个原 GUID → %s"
                               % (preserved, self._gpt_dir))
@@ -480,6 +480,7 @@ class GptPage(QWidget):
     def _generate(self):
         try:
             from mtk_gpt import parse_scatter, resolve_layout, generate_gpt_images
+            from mtk_gpt.scatter import get_reserved_region_sizes
         except Exception as e:
             notify_error(self, "加载失败", "无法加载 mtk_gpt 库：%s" % e)
             return
@@ -502,7 +503,14 @@ class GptPage(QWidget):
                                     % storage)
                 return
             resolved = resolve_layout(ents, disk_bytes, sector)
-            pgpt, sgpt = generate_gpt_images(resolved, disk_bytes, sector)
+            # 必须带上 scatter 自己的 pgpt/sgpt 区域大小：assemble_images 用它
+            # 算备份 GPT 的 entries_lba。不传时按默认 entries_sectors+1，而
+            # _sgpt_step 按镜像实际大小写到盘尾，两者在 512B 扇区下差 31 个
+            # 扇区、4K 下差 3 个，备份 GPT 表项会落在头部指向的位置之外。
+            pgpt_lba, sgpt_lba = get_reserved_region_sizes(ents, sector)
+            pgpt, sgpt = generate_gpt_images(
+                resolved, disk_bytes, sector,
+                pgpt_region_lba=pgpt_lba, sgpt_region_lba=sgpt_lba)
         except Exception as e:
             notify_error(self, "生成失败",
                                  "scatter 解析或 GPT 生成出错：%s" % e)
@@ -521,7 +529,7 @@ class GptPage(QWidget):
 
         self._resolved = resolved
         self._sector = sector
-        self._disk_bytes = disk_bytes
+        self._disk_total = disk_bytes
         self._fill_table(resolved, sector)
         self.lbl_gen.setText("已生成 %d 个分区 → %s" % (len(resolved), self._gpt_dir))
         self.lbl_flash.setText("镜像就绪，可刷写（当前模式：%s）"
