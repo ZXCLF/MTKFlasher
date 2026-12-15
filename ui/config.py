@@ -56,8 +56,9 @@ def ensure_dirs():
     for d in (WORK, DIR_READ, DIR_LOG):
         try:
             os.makedirs(d, exist_ok=True)
-        except Exception:
-            pass
+        except OSError as e:
+            # 不静默：目录不可写时，后面的日志/分区写出会以更晦涩的方式失败。
+            print("[MTKFlasher] 无法创建目录 %s：%s" % (d, e), file=sys.stderr)
 
 
 # DA / Auth 资源目录：mtkclient 把自带 loader 放在 <RES>/mtkclient/Loader/
