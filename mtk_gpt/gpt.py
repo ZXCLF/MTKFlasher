@@ -131,6 +131,13 @@ def assemble_images(entries_bytes: bytes, disk_size_bytes: int, sector_size: int
 
     sgpt = bytearray(entries_bytes)
     header_slot = image_block_bytes - sector_size
+    if len(sgpt) > header_slot:
+        # 备份 GPT 的表项必须紧贴在盘尾头之前。表项放不下时旧实现用
+        # sgpt[:header_slot] 静默截断，产出「表项被砍掉一半、头里的 entries CRC
+        # 指向被截断数据」的 SGPT——看起来成功，实际是坏镜像。宁可拒绝。
+        raise ValueError(
+            "entries table (%d bytes) does not fit before the backup header at "
+            "offset %d; raise image_block_bytes" % (len(entries_bytes), header_slot))
     if len(sgpt) < header_slot:
         sgpt.extend(b"\x00" * (header_slot - len(sgpt)))
     sgpt = sgpt[:header_slot] + bytearray(backup_header)

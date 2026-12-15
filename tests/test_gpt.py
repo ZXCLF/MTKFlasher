@@ -92,6 +92,18 @@ def test_entry_slots_overflow_raises():
         gpt.build_entries_table(parts, NUM_ENTRIES)
 
 
+def test_sgpt_rejects_entries_too_big_for_header_slot():
+    # 备份 GPT 的表项必须紧贴在盘尾头之前（header_slot = 块大小 - 扇区）。
+    # 表项字节数超过该槽位时，旧实现用 sgpt[:header_slot] 静默截断：生成的
+    # SGPT 表项只剩一半，而头里的 entries CRC 指向被截断的数据，读回即
+    # "No 'EFI PART' signature"。必须拒绝而不是产出坏镜像。
+    parts = [ResolvedPartition(name="p%03d" % i, first_lba=0x1000 + i * 8,
+                               last_lba=0x1000 + i * 8 + 3, guid_index=i)
+             for i in range(512)]
+    with pytest.raises(ValueError, match="does not fit"):
+        gpt.generate_gpt_images(parts, DISK, 4096, num_entries=512)
+
+
 # ---------------- read_existing_entries round-trip ----------------
 
 def test_read_existing_entries_roundtrip(tmp_path):
