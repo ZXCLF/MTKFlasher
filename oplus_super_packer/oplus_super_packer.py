@@ -18,6 +18,7 @@ def bright_text(text: str) -> str:
 
 
 def path_exists(path: str) -> bool:
+    """校验必需路径：缺失直接退出。可选的路径请用 os.path.exists()。"""
     if os.path.exists(path):
         msg_debug(f'Path found {bright_text(path)}')
         return True
@@ -132,7 +133,7 @@ def super_packer(args: argparse.Namespace) -> None:
         path_exists(arg_company)
     if arg_fullota is not None:
         path_exists(arg_fullota)
-    if arg_binpath is not None and path_exists(arg_binpath):
+    if arg_binpath is not None and os.path.isdir(arg_binpath):
         os.environ['PATH'] = f"{arg_binpath}{os.pathsep}{os.environ['PATH']}"
         # On Linux the bundled simg2img/img2simg/ext2simg/append2simg are linked
         # against libc++, so inject the bundled libc++ runtime (lib/ subdir)
@@ -165,7 +166,7 @@ def super_packer(args: argparse.Namespace) -> None:
     if pack_mode == 0 or pack_mode == 1:
         nvid = 0
         version_info_path = os.path.join(arg_path, 'version_info.txt')
-        if path_exists(version_info_path):
+        if os.path.exists(version_info_path):
             with open(version_info_path, 'r', encoding='utf-8') as f:
                 temp = f.read()
             json_version_info = json.loads(temp)
@@ -241,23 +242,32 @@ def super_packer(args: argparse.Namespace) -> None:
                 part_path = os.path.join(arg_fullota, f'{part_name[:-2]}.img')
 
             # custom image overrides: my_preload via --preload, my_company via --company
+            override = None
             if part_name.startswith('my_preload') and arg_preload is not None:
-                raw_image_path = arg_preload
+                override = arg_preload
                 msg_info(f'Using {arg_preload} for {part_name}')
             elif part_name.startswith('my_company') and arg_company is not None:
-                raw_image_path = arg_company
+                override = arg_company
                 msg_info(f'Using {arg_company} for {part_name}')
+
+            if override is not None:
+                # 用户显式覆盖：直接使用，既不再从包内镜像转换，也不能反过来
+                # 用包内镜像覆盖掉用户给的文件（旧实现会覆盖 raw_image_path）。
+                raw_image_path = override
             else:
                 raw_image_path = os.path.join(
                     temp_dir, f'raw_{part_name[:-2]}')
-
-            # ============= convert sparse to raw if needed ================
-            if path_exists(part_path) and is_sparse_image(part_path):
-                if not DEBUG_ENABLED:
-                    print()
-                exe_cmd(['simg2img', part_path, raw_image_path])
-            else:
-                raw_image_path = part_path
+                # ============= convert sparse to raw if needed ================
+                if os.path.exists(part_path) and is_sparse_image(part_path):
+                    if not DEBUG_ENABLED:
+                        print()
+                    exe_cmd(['simg2img', part_path, raw_image_path])
+                else:
+                    if not os.path.exists(part_path):
+                        msg_error(
+                            f'Partition image not found {bright_text(part_path)}')
+                        sys.exit(-1)
+                    raw_image_path = part_path
 
             # =================== get and verify size ======================
             real_size = os.path.getsize(raw_image_path)
@@ -324,6 +334,10 @@ def super_packer(args: argparse.Namespace) -> None:
             msg_info(f"{bright_text(super_meta_raw)} MATCH")
         else:
             msg_error(f"{bright_text(super_meta_raw)} NOT MATCH !!!")
+            # 镜像已写出，但与官方 super_meta 不一致：不能以成功退出码结束，
+            # 否则上层会提示"合成完成"，用户刷进去才发现布局不对。
+            msg_error('super.img layout does not match super_meta; aborting')
+            sys.exit(-1)
     else:
         msg_warn('Skip verify due to custom images used!')
 
