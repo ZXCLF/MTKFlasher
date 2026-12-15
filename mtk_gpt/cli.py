@@ -413,7 +413,12 @@ _CMD_REQUIRED_ARGS: dict[str, list[str]] = {
 }
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]]:
+    """构造 CLI 解析器，返回 (parser, {子命令名: 子解析器})。
+
+    一并返回子解析器字典，是为了让 main() 注入配置默认值时不必访问
+    argparse 的私有属性（ap._subparsers._group_actions）。
+    """
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -471,9 +476,17 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Override output filename (default: derived from template name)")
     t.set_defaults(func=cmd_to_scatter)
 
-    sub.add_parser("example", help="Run a built-in example that demonstrates all features").set_defaults(func=cmd_example)
+    ex = sub.add_parser("example", help="Run a built-in example that demonstrates all features")
+    ex.set_defaults(func=cmd_example)
 
-    return ap
+    subs = {
+        "generate": g,
+        "patch": p,
+        "inspect": i,
+        "to-scatter": t,
+        "example": ex,
+    }
+    return ap, subs
 
 
 def _validate_args(args):
@@ -498,11 +511,10 @@ def main():
     config_path = _config_path_from_argv()
     config = load_config(config_path)
 
-    ap = build_parser()
+    ap, subs = build_parser()
     if config:
-        for action in ap._subparsers._group_actions:
-            for name, subparser in action.choices.items():
-                subparser.set_defaults(**config)
+        for subparser in subs.values():
+            subparser.set_defaults(**config)
 
     args = ap.parse_args()
     _validate_args(args)
