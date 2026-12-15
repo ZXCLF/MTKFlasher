@@ -65,6 +65,9 @@ class MainWindow(FluentWindow):
     CONNECT_TIMEOUT_S = 600
     COMMAND_TIMEOUT_S = 14400
     LOG_MAX_BLOCKS = 5000   # UI 日志只保留最近 5000 行，完整输出在文件里
+    # 引擎对"分区找不到/写失败"只打日志、退出码仍为 0；解析器判定失败时用这个
+    # 伪退出码传给回调，让序列/恢复流程按失败处理，而不是显示"完成"。
+    RC_DEVICE_ERROR = -2
 
     def __init__(self):
         super().__init__()
@@ -931,12 +934,18 @@ class MainWindow(FluentWindow):
                 if p.disk_size:
                     self.tab_gpt.on_disk_detected(p.disk_size)
             return
+        parser = self._active_parser
+        parser_failed = bool(parser is not None and parser.failed)
         self.busy = False
-        self._after_command(rc, timed_out, parser=self._active_parser)
+        self._after_command(rc, timed_out, parser=parser)
+        # rc=0 但解析器判定失败（分区不存在/写失败）时，把失败码传给回调，
+        # 否则序列/恢复会把它当成功继续推进。
+        cb_rc = self.RC_DEVICE_ERROR if (rc == 0 and not timed_out
+                                         and parser_failed) else rc
         cb = getattr(self, "_srv_cb", None)
         self._srv_cb = None
         if cb is not None:
-            cb(rc, timed_out)
+            cb(cb_rc, timed_out)
 
     def _build_base_args(self, port_override=None):
         """组装 server 会话的基础参数（auth/loader/preloader/serialport 前缀）。
@@ -967,7 +976,7 @@ class MainWindow(FluentWindow):
                     timeout=None):
         if self.busy:
             self.append_log("[忙] 已有任务在运行\n")
-            return
+            return False
         # 走持久 server 会话：握手一次，命令复用同一 DA（不再每步重新握手）。
         # base_args（auth/loader/preloader/serialport）在会话启动时固定；
         # 此处只提交命令本身。
@@ -979,7 +988,7 @@ class MainWindow(FluentWindow):
         if not self._ensure_srv_session(port_override):
             self.append_log("[错误] 无法建立设备会话，命令未提交\n")
             self.sm.state = AppState.IDLE
-            return
+            return False
         self.busy = True
         self._aborting = False   # 新命令清除上次的中止标志
         self._cur_kind = kind    # 记录当前操作类型，供 abort() 判断是否写/擦（M3-B）
@@ -995,6 +1004,7 @@ class MainWindow(FluentWindow):
         self._srv_cb = cb
         timeout = self.COMMAND_TIMEOUT_S if timeout is None else timeout
         self._srv_session.submit(args, timeout)
+        return True
 
     def _render_progress(self, pct):
         """把当前步百分比渲染到进度条；多步序列时换算成整体进度。
@@ -1110,6 +1120,13 @@ class MainWindow(FluentWindow):
         self._seq_kind = kind
         self._seq_results = []
         self._seq_best_effort = False   # 当前步是否尽力而为（失败不中止序列）
+        if not self._seq:
+            self.append_log("[序列] %s 没有可执行的步骤\n" % label)
+            self._seq = None
+            self._seq_done = None
+            if done is not None:
+                done([])
+            return
         self.append_log("[序列] %s，共 %d 步\n" % (label, len(self._seq)))
         self._render_progress(0)   # 序列起点，进度条归零
         self._run_seq_next()
@@ -1141,8 +1158,22 @@ class MainWindow(FluentWindow):
         seq_label = "%s %d/%d · %s" % (self._seq_label, self._seq_index,
                                        len(self._seq), step_label)
         self.append_log("[序列] → %s\n" % seq_label)
-        self.run_command(args, self._seq_kind, seq_label,
-                         cb=self._on_seq_step_done, timeout=self._seq_timeout)
+        if not self.run_command(args, self._seq_kind, seq_label,
+                                cb=self._on_seq_step_done,
+                                timeout=self._seq_timeout):
+            # run_command 拒绝提交（忙/会话建不起来）时不会回调，序列必须自己
+            # 收尾；否则 _seq 残留，后续进度按旧 _seq_total 换算，done 永不触发。
+            results = self._seq_results
+            done = self._seq_done
+            label = self._seq_label
+            self._seq = None
+            self._seq_done = None
+            self.lbl_op.setText("%s 未完成（命令无法提交）" % label)
+            self._render_progress(0)
+            self.append_log("[序列] %s 中止：第 %d 步命令无法提交\n"
+                            % (label, self._seq_index))
+            if done is not None:
+                done(results)
 
     def _on_seq_step_done(self, rc, timed_out):
         step_label = self._seq[self._seq_index - 1][1] if self._seq else ""
@@ -1150,7 +1181,12 @@ class MainWindow(FluentWindow):
         if (rc != 0 or timed_out) and not getattr(self, "_seq_best_effort", False):
             # 非尽力而为的步骤失败才中止整个序列；best_effort 步骤（如 SGPT 盘尾）
             # 失败只记录，继续后续步骤
-            reason = "超时" if timed_out else "退出码 %s" % rc
+            if timed_out:
+                reason = "超时"
+            elif rc == self.RC_DEVICE_ERROR:
+                reason = "设备返回错误"
+            else:
+                reason = "退出码 %s" % rc
             self.append_log("[序列] 第 %d 步失败（%s），中止后续步骤\n"
                             % (self._seq_index, reason))
             results = self._seq_results
