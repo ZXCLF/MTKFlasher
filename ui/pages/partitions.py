@@ -313,8 +313,10 @@ class PartitionPage(QWidget):
         # 进度条随分区一格格推进。持久 server 会话握手一次、命令排队复用，
         # 逐分区不会增加握手开销。
         # 注意：rl 只接受一个 directory（读全部），不接受分区名，不能用在这里。
+        # 分区名来自设备 GPT，不能直接拼进路径（名字里可能有 / 或 ..）。
+        # 与备份页共用 safe_filename 的清洗规则。
         steps = [
-            (["r", name, os.path.join(out, "%s.bin" % name)], name)
+            (["r", name, os.path.join(out, bk.safe_filename(name))], name)
             for name in sel
         ]
         self.main.run_sequence(steps, "读取分区", kind="read")
@@ -447,9 +449,22 @@ class PartitionPage(QWidget):
             name_filter="镜像 (*.bin *.img);;All (*)")
         if not img or not os.path.exists(img):
             return
+        part = sel[0]
+        # 单分区写没有走 flash 页的 preflight；这里补同样的硬校验：镜像超过分区
+        # 容量时引擎按分区扇区数写、超出部分被静默截断（writeflash 的
+        # length=min(fsize,length)），属数据损坏，直接拒绝。
+        size = int(self.meta.get(part, {}).get("size") or 0)
+        if size:
+            img_size = os.path.getsize(img)
+            if img_size > size:
+                notify_error(
+                    self, "镜像大于分区，已拒绝写入",
+                    "镜像 %s 为 %d 字节，超过分区「%s」容量（%d 字节）。\n"
+                    "引擎会按分区扇区数静默截断，已拒绝写入。"
+                    % (os.path.basename(img), img_size, part, size))
+                return
         if not self._confirm_factory(sel):
             return
-        part = sel[0]
         if part.lower() in CRITICAL or "preloader" in part.lower():
             if not self._confirm("危险：写入关键分区",
                                  "分区「%s」是关键分区，写错可能导致设备无法启动。\n"
