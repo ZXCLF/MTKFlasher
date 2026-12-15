@@ -7,15 +7,69 @@ super.img）。包路径通过环境变量 MTKFLASHER_PKG 指定；未设置或�
 flash_plan 不碰设备、不碰 Qt，可完全离线测试。
 """
 import os
+import shutil
 
 import pytest
 
 from ui import flash_plan as fp
 
 PKG = os.environ.get("MTKFLASHER_PKG", "")
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
 needs_pkg = pytest.mark.skipif(
     not os.path.isdir(PKG), reason="未设置 MTKFLASHER_PKG 或深刷包路径不存在")
+
+
+def _min_package(tmp_path):
+    """把最小 scatter 夹具复制成 IMAGES/ 固件包目录，供离线解析测试。"""
+    images = tmp_path / "IMAGES"
+    images.mkdir()
+    shutil.copy(os.path.join(FIXTURES, "scatter_min.xml"),
+                images / "scatter.xml")
+    (images / "boot.img").write_bytes(b"x" * 0x2000)
+    (images / "seccfg.img").write_bytes(b"x" * 0x1000)
+    return str(tmp_path)
+
+
+def test_build_plan_skips_non_download_partitions(tmp_path):
+    """scatter 标 is_download=false 的分区不能被纳入刷写清单。
+
+    seccfg 等是一机一码/安全分区，固件包不负责写；按名 w 会用固件包版本
+    覆盖设备独有数据。build_plan 曾因缺 continue 把它们带进来并默认勾选。
+    """
+    items, _ = fp.build_plan(_min_package(tmp_path), storage="ufs")
+    names = {it.name for it in items}
+    assert "boot" in names
+    assert "seccfg" not in names, "is_download=false 的分区必须跳过"
+
+
+def test_preflight_uses_expanded_raw_size(tmp_path):
+    """尺寸校验必须针对展开后的 raw，而不是 sparse 原文件。
+
+    sparse 原文件通常远小于 raw；只查原文件会让"展开后超出分区"漏网，
+    引擎按分区 sectors 写时静默截断（writeflash 的 length=min(fsize,length)）。
+    """
+    img = tmp_path / "system.img"
+    img.write_bytes(b"x" * 64)              # sparse 原文件很小
+    raw = tmp_path / "raw.img"
+    raw.write_bytes(b"x" * 0x2000)          # 展开后 8KB > 分区 4KB
+    it = fp.FlashItem("system", str(img), 0x1000, True, None, "", set())
+    it.selected = True
+
+    errors, _ = fp.preflight([it], expanded={"system": str(raw)})
+    assert any("大于分区容量" in e for e in errors), errors
+
+
+def test_preflight_allows_expanded_raw_within_partition(tmp_path):
+    img = tmp_path / "system.img"
+    img.write_bytes(b"x" * 64)
+    raw = tmp_path / "raw.img"
+    raw.write_bytes(b"x" * 0x1000)          # 展开后正好等于分区容量
+    it = fp.FlashItem("system", str(img), 0x1000, True, None, "", set())
+    it.selected = True
+
+    errors, _ = fp.preflight([it], expanded={"system": str(raw)})
+    assert not any("大于分区容量" in e for e in errors), errors
 
 
 # ---------------- preflight：boot 区容量硬校验（H2 回归）----------------

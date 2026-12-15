@@ -288,6 +288,10 @@ def build_plan(pkg_dir: str, storage: str = "ufs"):
                 else:
                     warnings.append("检测到已合成的 super.img，可在本页勾选刷写。")
                 continue
+            # 其余 is_download=False 的分区是"固件包不负责写"的一机一码/结构
+            # 分区（seccfg/nvram/persist 等）。按名 w 会用固件包里的版本覆盖
+            # 设备独有的数据，属不可逆风险，必须整条跳过。
+            continue
         if not e.file_name or e.file_name == "NONE":
             continue
         if name in seen:
@@ -340,10 +344,13 @@ def preflight(items, expanded=None, boot_sizes=None):
     """刷写前校验，返回 (errors, warnings)。
     errors 非空则拒绝刷写；warnings 仅提示。
     镜像存在、镜像 ≤ 分区大小、sparse 已展开、重复分区、boot 区镜像 ≤ 引导区容量。
-    expanded — 已展开为 raw 的分区名集合；这些项的 sparse 不再报错。
+    expanded — {分区名: 展开后的 raw 路径}（也接受只含名字的集合）。带路径时
+               尺寸校验针对展开后的镜像：sparse 原文件通常远小于 raw，只查原文件
+               会让"展开后超出分区"漏网，引擎按分区 sectors 写时会静默截断。
     boot_sizes — 设备元数据（含 boot1_size/boot2_size）；缺项时按默认 4MB 并告警。
     """
     errors, warnings = [], []
+    expanded_paths = expanded if isinstance(expanded, dict) else {}
     expanded = set(expanded or ())
     seen = set()
     for it in items:
@@ -356,14 +363,20 @@ def preflight(items, expanded=None, boot_sizes=None):
         if not it.image or not os.path.isfile(it.image):
             errors.append("镜像不存在：%s" % it.name)
             continue
+        # 尺寸校验用展开后的 raw（若有）：sparse 原文件只含元数据，拿它比较
+        # 等于没校验。
+        img_path = expanded_paths.get(it.name) or it.image
         if it.sparse and it.name not in expanded:
             errors.append("%s 是 sparse 镜像且未展开，无法直接刷写" % it.name)
+        elif not os.path.isfile(img_path):
+            errors.append("%s 展开后的镜像不存在：%s" % (it.name, img_path))
+            continue
         # boot 区（preloader）走 wo 0x0 裸写、不 clamp 到引导区容量，镜像超过
         # 引导区实际大小会溢出覆盖相邻存储 => 硬砖。这是硬错误，直接拒绝刷写。
         # 引导区真实容量取实测值（boot1/boot2 各 4MB），与 scatter 标的
         # partition_size（常写 5MB）无关——后者不是硬件区真实容量。
         if it.parttype:
-            img_size = os.path.getsize(it.image)
+            img_size = os.path.getsize(img_path)
             region_size = bk.preloader_region_size(boot_sizes, it.parttype)
             if not region_size:
                 region_size = bk.PRELOADER_REGION_SIZE
@@ -378,11 +391,10 @@ def preflight(items, expanded=None, boot_sizes=None):
         # 镜像(展开后)大于分区：引擎按设备 GPT 的分区 sectors 写，writeflash 里
         # 是 length = min(fsize, length) —— 超出的部分会被静默截断。这是数据损坏，
         # 必须当硬错误拒绝，而不是提示"请确认镜像正确"。
-        if it.size and os.path.getsize(it.image) > it.size \
-                and (not it.sparse or it.name in expanded):
+        if it.size and os.path.getsize(img_path) > it.size:
             errors.append(
                 "%s 镜像（%d 字节）大于分区容量（%d 字节），超出部分会被静默截断，"
-                "已拒绝刷写" % (it.name, os.path.getsize(it.image), it.size))
+                "已拒绝刷写" % (it.name, os.path.getsize(img_path), it.size))
         if it.danger:
             warnings.append("%s：%s" % (it.name, it.danger))
     return errors, warnings

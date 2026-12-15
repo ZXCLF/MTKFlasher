@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  最小 MTK scatter 夹具（UFS）：供不依赖真机包的离线测试使用。
+
+  - pgpt/sgpt：INVISIBLE，parse_scatter 靠它们定位 UFS_LU2 区段。
+  - boot：is_download=true，可刷分区。
+  - seccfg：is_download=false，固件包不负责写的一机一码分区；
+    build_plan 必须整条跳过（曾因漏 continue 被默认勾选）。
+-->
+<scatter>
+  <partition_index name="SYS0">
+    <partition_name>pgpt</partition_name>
+    <file_name>NONE</file_name>
+    <is_download>false</is_download>
+    <type>SV5</type>
+    <linear_start_addr>0x0</linear_start_addr>
+    <physical_start_addr>0x0</physical_start_addr>
+    <partition_size>0x8000</partition_size>
+    <region>UFS_LU2</region>
+    <storage>HW_STORAGE_UFS</storage>
+    <operation_type>INVISIBLE</operation_type>
+    <is_reserved>false</is_reserved>
+  </partition_index>
+  <partition_index name="SYS1">
+    <partition_name>sgpt</partition_name>
+    <file_name>NONE</file_name>
+    <is_download>false</is_download>
+    <linear_start_addr>0xFFFF0000</linear_start_addr>
+    <physical_start_addr>0xFFFF0000</physical_start_addr>
+    <partition_size>0x8000</partition_size>
+    <region>UFS_LU2</region>
+    <storage>HW_STORAGE_UFS</storage>
+    <operation_type>INVISIBLE</operation_type>
+    <is_reserved>false</is_reserved>
+  </partition_index>
+  <partition_index name="SYS2">
+    <partition_name>boot</partition_name>
+    <file_name>boot.img</file_name>
+    <is_download>true</is_download>
+    <linear_start_addr>0x100000</linear_start_addr>
+    <physical_start_addr>0x100000</physical_start_addr>
+    <partition_size>0x2000000</partition_size>
+    <region>UFS_LU2</region>
+    <storage>HW_STORAGE_UFS</storage>
+    <operation_type>UPDATE</operation_type>
+    <is_reserved>false</is_reserved>
+  </partition_index>
+  <partition_index name="SYS3">
+    <partition_name>seccfg</partition_name>
+    <file_name>seccfg.img</file_name>
+    <is_download>false</is_download>
+    <linear_start_addr>0x2100000</linear_start_addr>
+    <physical_start_addr>0x2100000</physical_start_addr>
+    <partition_size>0x1000000</partition_size>
+    <region>UFS_LU2</region>
+    <storage>HW_STORAGE_UFS</storage>
+    <operation_type>UPDATE</operation_type>
+    <is_reserved>false</is_reserved>
+  </partition_index>
+</scatter>
