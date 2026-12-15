@@ -146,11 +146,18 @@ class _PopupPaletteFix(QObject):
 
     _POPUPS = ("QMessageBox", "QMenu", "QInputDialog")
     _active = weakref.WeakSet()  # 当前存活的文件对话框，避免强引用阻止 GC
+    _instance = None             # 全进程只安装一个 app 级事件过滤器
 
-    def install(self, dlg):
-        type(self)._active.add(dlg)
-        app = dlg.window().windowHandle()  # 仅用于确保 Qt 已初始化窗口
-        QApplication.instance().installEventFilter(self)
+    @classmethod
+    def install(cls, dlg):
+        """登记对话框；过滤器本身只在第一次安装（此前每次打开对话框都会
+        往 QApplication 上再挂一个新过滤器，且从不移除）。"""
+        cls._active.add(dlg)
+        if cls._instance is None:
+            app = QApplication.instance()
+            if app is not None:
+                cls._instance = cls()
+                app.installEventFilter(cls._instance)
 
     def eventFilter(self, obj, event):
         if event.type() in (QEvent.Show, QEvent.ShowToParent):
@@ -229,7 +236,7 @@ def file_dialog(parent, title, cur="", mode="dir", name_filter=""):
         dlg.setOption(QFileDialog.DontUseNativeDialog, True)
         dlg.setPalette(_dialog_palette())
         dlg.setStyleSheet(_dialog_qss())
-        _PopupPaletteFix(dlg).install(dlg)
+        _PopupPaletteFix.install(dlg)
     # 原生路径：不设 DontUseNativeDialog（继承 app 级 False => 原生），不打补丁。
 
     if mode == "dir":
