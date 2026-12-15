@@ -46,6 +46,9 @@ from ..util import ANSI_RE, hsize
 SUPER_PACKER_DIR = config.SUPER_PACKER_DIR
 SUPER_PACKER_PY = config.SUPER_PACKER_PY
 
+# done 回传给页面的完整输出只留尾部：lpmake 日志可能很长，不能整段常驻内存
+MAX_OUTPUT_TEXT = 64 * 1024
+
 
 class SuperPackerWorker(QThread):
     """运行 oplus_super_packer.py 的本地子进程（不碰设备、不走 mtk server）。
@@ -125,6 +128,7 @@ class SuperPackerWorker(QThread):
 
         threading.Thread(target=reader, daemon=True).start()
         chunks = []
+        chunks_size = 0
         deadline = time.time() + self.timeout
         timed_out = False
         while True:
@@ -137,6 +141,9 @@ class SuperPackerWorker(QThread):
             if b:
                 s = b.decode("utf-8", "replace")
                 chunks.append(s)
+                chunks_size += len(s)
+                while chunks_size > MAX_OUTPUT_TEXT and len(chunks) > 1:
+                    chunks_size -= len(chunks.pop(0))
                 self.line.emit(ANSI_RE.sub("", s))
             if self._stop:
                 break
