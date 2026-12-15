@@ -199,8 +199,10 @@ class Session(object):
             try:
                 pct = int(mp.group(1))
                 low = s.lower()
-                if any(k in low for k in ("upload", "stage 2", "dump", "wrote",
-                                          "read", "write", "erase", "%")):
+                # RE_PCT 已保证行里有 "N.N%"，这里再要求传输类关键字，
+                # 避免 "Battery 42.5%" 之类无关百分比驱动进度条。
+                if any(k in low for k in ("upload", "stage 2", "dump", "writ",
+                                          "read", "eras", "wrot")):
                     self.progress = max(self.progress, pct)
                     self.percent = self.progress
                     return {"type": "progress", "value": pct}

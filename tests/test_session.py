@@ -127,6 +127,26 @@ def test_progress_not_confused_by_plain_number():
     assert not [e for e in events if e["type"] == "progress"]
 
 
+def test_progress_ignored_for_unrelated_percentage():
+    # 无关的百分比（如电量）不应驱动进度条
+    s = sess.Session()
+    events = s.feed("Battery level: 42.5%\n")
+    assert not [e for e in events if e["type"] == "progress"]
+
+
+def test_progress_counts_write_lines():
+    # 引擎的写进度形如 "Progress: |...| 12.5% Write: (...)"
+    s = sess.Session(kind="write")
+    events = s.feed("Progress: |----------| 12.5% Write: (0x1000/0x2000)\n")
+    assert [e["value"] for e in events if e["type"] == "progress"] == [12]
+
+
+def test_progress_counts_erase_lines():
+    s = sess.Session(kind="erase")
+    events = s.feed("Progress: |----------| 30.0% Erasing: (0x1/0x2)\n")
+    assert [e["value"] for e in events if e["type"] == "progress"] == [30]
+
+
 # ---------------- GPT 分区表 ----------------
 
 def test_gpt_partitions_parsed():
