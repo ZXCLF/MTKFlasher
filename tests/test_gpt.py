@@ -171,3 +171,23 @@ def test_protective_mbr_boot_signature():
 def test_pgpt_starts_with_protective_mbr():
     pgpt, _ = gpt.generate_gpt_images(_parts("boot_a"), DISK, SECTOR)
     assert pgpt[0:SECTOR] == gpt.build_protective_mbr(DISK // SECTOR, SECTOR)
+
+
+# ---------------- parse_size：GiB/GB 单位语义 ----------------
+# GPT 页默认不再预填容量：离线生成时若把 512GB 当 512GiB 用，总扇区数差 7%。
+
+def test_parse_size_binary_units():
+    from mtk_gpt.cli import parse_size
+    assert parse_size("1GiB") == 1024 ** 3
+    assert parse_size("512GiB") == 512 * 1024 ** 3
+
+
+def test_parse_size_decimal_units():
+    from mtk_gpt.cli import parse_size
+    assert parse_size("1GB") == 1000 ** 3
+    assert parse_size("512GB") == 512 * 1000 ** 3
+
+
+def test_parse_size_raw_bytes():
+    from mtk_gpt.cli import parse_size
+    assert parse_size("549755813888") == 549755813888

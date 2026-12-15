@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from ..fluent import (
     PushButton, PrimaryPushButton, ComboBox, LineEdit, RadioButton, TableWidget,
     confirm, notify_warning, notify_error, Card,
-    BodyLabel, HintCard,
+    BodyLabel, HintCard, ToolTipFilter, ToolTipPosition,
 )
 
 from .. import backup
@@ -158,8 +158,18 @@ class GptPage(QWidget):
         self.cmb_storage.setFixedHeight(32)
         r2.addWidget(self.cmb_storage, 1)
         r2.addWidget(BodyLabel("磁盘容量"))
-        self.in_disk = LineEdit("512GB")
+        # 默认留空：容量必须与本机实际一致，猜一个默认值（如 512GB）会按
+        # 十进制解析出与 512GiB 差 7% 的总扇区数，离线生成时几何是错的。
+        # 连接设备后 on_disk_detected() 会回填 DA 实测的裸字节数。
+        self.in_disk = LineEdit()
+        self.in_disk.setPlaceholderText("如 512GiB，或直接填字节数（连接设备可自动回填）")
         self.in_disk.setFixedHeight(32)
+        self.in_disk.setToolTip(
+            "GiB 按 1024³、GB 按 1000³ 解析；也可直接填字节数。\n"
+            "建议先连接设备，由 DA 实测容量自动回填，避免几何偏差。")
+        self.in_disk.installEventFilter(
+            ToolTipFilter(self.in_disk, showDelay=300,
+                          position=ToolTipPosition.TOP))
         self._disk_default = self.in_disk.text().strip()   # 记录默认值，自动回填时判断是否被手动改过
         r2.addWidget(self.in_disk, 1)
         gb.addLayout(r2)
@@ -310,11 +320,8 @@ class GptPage(QWidget):
             return
         storage = self.cmb_storage.currentText().strip().lower()
         sector = self._sector
-        try:
-            from mtk_gpt.cli import parse_size
-            disk_bytes = parse_size(self.in_disk.text())
-        except Exception as e:
-            notify_warning(self, "提示", "磁盘容量无法解析：%s" % e)
+        disk_bytes = self._disk_bytes()
+        if disk_bytes is None:
             return
 
         try:
@@ -482,7 +489,6 @@ class GptPage(QWidget):
     def _generate(self):
         try:
             from mtk_gpt import parse_scatter, resolve_layout, generate_gpt_images
-            from mtk_gpt.cli import parse_size
         except Exception as e:
             notify_error(self, "加载失败", "无法加载 mtk_gpt 库：%s" % e)
             return
@@ -492,10 +498,8 @@ class GptPage(QWidget):
             notify_warning(self, "提示", "请先选择有效的 scatter XML 文件。")
             return
         storage = self.cmb_storage.currentText().strip().lower()
-        try:
-            disk_bytes = parse_size(self.in_disk.text())
-        except Exception as e:
-            notify_warning(self, "提示", "磁盘容量无法解析：%s" % e)
+        disk_bytes = self._disk_bytes()
+        if disk_bytes is None:
             return
         sector = self._sector
 
@@ -542,6 +546,22 @@ class GptPage(QWidget):
                                        str(p.last_lba), _hsize(size)]):
                 self.table.setItem(row, col, QTableWidgetItem(val))
         self._size_table_to_content()
+
+    def _disk_bytes(self):
+        """解析「磁盘容量」输入；空值/非法值给出提示并返回 None。"""
+        text = self.in_disk.text().strip()
+        if not text:
+            notify_warning(
+                self, "提示",
+                "请先填写磁盘容量（如 512GiB，或直接填字节数），"
+                "或连接设备后自动回填实际容量。")
+            return None
+        try:
+            from mtk_gpt.cli import parse_size
+            return parse_size(text)
+        except Exception as e:
+            notify_warning(self, "提示", "磁盘容量无法解析：%s" % e)
+            return None
 
     # ---------------- 刷写
     def _has_images(self):
