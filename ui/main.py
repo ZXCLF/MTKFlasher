@@ -1181,7 +1181,8 @@ class MainWindow(FluentWindow):
         if not text:
             return
         try:
-            self.log.insertPlainText(text if text.endswith("\n") else text)
+            # 分块输出可能不含换行，原样追加（不能替它补，否则会拆开半行）。
+            self.log.insertPlainText(text)
             self.log.verticalScrollBar().setValue(self.log.verticalScrollBar().maximum())
         except Exception:
             pass
