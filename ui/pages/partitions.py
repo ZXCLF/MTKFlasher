@@ -290,10 +290,20 @@ class PartitionPage(QWidget):
             self.in_outdir.setText(d)
 
     def _read_outdir(self):
-        """返回读取输出目录：用户填的优先，否则默认 data/read。"""
+        """返回读取输出目录：用户填的优先，否则默认 data/read。
+
+        手输目录不存在时先创建；创建失败返回 ""（调用方中止），否则引擎
+        写文件时会报一个与目录无关的错，很难排查。
+        """
         config.ensure_dirs()
-        d = self.in_outdir.text().strip()
-        return d if d else config.DIR_READ
+        d = self.in_outdir.text().strip() or config.DIR_READ
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError as e:
+            notify_error(self, "输出目录不可用",
+                         "无法创建目录：\n%s\n\n%s" % (d, e))
+            return ""
+        return d
 
     def _read_selected(self):
         sel = self._sel_or_warn()
@@ -302,6 +312,8 @@ class PartitionPage(QWidget):
         if not self._confirm_factory(sel):
             return
         out = self._read_outdir()
+        if not out:
+            return
         # 逐分区构建序列（每分区一步），而非一条 r p1,p2 批量命令：
         # 批量命令是单步，进度条只能 0→100%（看不到整体）；改成序列后，
         # 整体进度 = (已完成分区 + 当前分区进度)/总分区数，多分区读取时
