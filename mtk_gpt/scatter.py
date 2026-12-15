@@ -112,16 +112,19 @@ def resolve_layout(partitions: list[ScatterPartition], disk_size_bytes: int,
         NEEDRESIZE has its end snapped to right before the reserved-from-end
         region.
 
-    The resolved layout is validated for three invariants before being
+    The resolved layout is validated for four invariants before being
     returned; any violation raises ValueError so the caller (GPT 重建页 /
     CLI) surfaces an error instead of flashing a corrupt partition table:
 
       1. No negative LBA — a first_lba < 0 means the layout needs more disk
          than disk_size_bytes provides (reserved-from-end underflow).
-      2. No overlap — a.last_lba >= b.first_lba for adjacent partitions means
+      2. Non-empty range — last_lba >= first_lba. NEEDRESIZE derives its end
+         from the next partition's start, so a duplicate or overly dense
+         linear_start_addr collapses the range to zero length.
+      3. No overlap — a.last_lba >= b.first_lba for adjacent partitions means
          scatter addr/size are self-inconsistent; flashing it would produce a
          CRC-valid GPT whose partitions alias each other's data.
-      3. No overflow past the end of the disk (last_lba >= total_lba).
+      4. No overflow past the end of the disk (last_lba >= total_lba).
 
     These are hard errors, not warnings: a corrupt GPT is unrecoverable
     without a working preloader, so we refuse to generate/flash it.
@@ -188,12 +191,14 @@ def resolve_layout(partitions: list[ScatterPartition], disk_size_bytes: int,
 def _validate_layout(resolved: list[ResolvedPartition], total_lba: int) -> None:
     """Raise ValueError if the resolved layout violates a GPT safety invariant.
 
-    Called by resolve_layout() before returning. Three checks, in order of
+    Called by resolve_layout() before returning. Four checks, in order of
     severity (all are hard errors — a corrupt GPT can brick the device):
 
       1. negative LBA      → disk too small for the reserved-from-end region
-      2. adjacent overlap  → scatter addr/size self-inconsistent
-      3. overflow past end → partition extends beyond the last usable LBA
+      2. empty range       → last_lba < first_lba (a zero-length partition
+                             entry is not expressible in a GPT)
+      3. adjacent overlap  → scatter addr/size self-inconsistent
+      4. overflow past end → partition extends beyond the last usable LBA
     """
     for r in resolved:
         if r.first_lba < 0 or r.last_lba < 0:
@@ -201,6 +206,11 @@ def _validate_layout(resolved: list[ResolvedPartition], total_lba: int) -> None:
                 f"分区 {r.name} 的 LBA 为负（first={r.first_lba}, "
                 f"last={r.last_lba}）：磁盘容量可能小于分区布局所需，"
                 f"请确认「磁盘容量」填的是整机实际容量。")
+        if r.last_lba < r.first_lba:
+            raise ValueError(
+                f"分区 {r.name} 的长度为 0 或负（first={r.first_lba}, "
+                f"last={r.last_lba}）：NEEDRESIZE 分区的结束 LBA 由后一个分区"
+                f"推导，scatter 里存在重复或过密的 linear_start_addr。")
         if r.last_lba >= total_lba:
             raise ValueError(
                 f"分区 {r.name} 越界（last_lba={r.last_lba} ≥ 总 LBA "

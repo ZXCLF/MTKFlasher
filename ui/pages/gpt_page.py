@@ -54,9 +54,10 @@ def _detect_storage_from_log(text):
 def _validate_pgpt_entries(entries, total_lba):
     """校验从 PGPT.img 读出的分区条目，返回错误字符串列表（空 = 通过）。
 
-    与 mtk_gpt.scatter._validate_layout 同一套不变量（负 LBA / 重叠 / 越界），
-    但作用于「已有 PGPT.img」文件里读出的条目——这些条目不经过 resolve_layout，
-    是用户从别处拿来的镜像，几何完全固化在文件里，刷错就是不可逆的分区表损坏。
+    与 mtk_gpt.scatter._validate_layout 同一套不变量（负 LBA / 零长度 / 重叠 /
+    越界），但作用于「已有 PGPT.img」文件里读出的条目——这些条目不经过
+    resolve_layout，是用户从别处拿来的镜像，几何完全固化在文件里，刷错就是
+    不可逆的分区表损坏。
     entries: dict[name -> (guid, first_lba, last_lba)]；total_lba: 盘总 LBA。
     """
     errs = []
@@ -64,6 +65,9 @@ def _validate_pgpt_entries(entries, total_lba):
     for name, (_g, first, last) in ordered:
         if first < 0 or last < 0:
             errs.append("分区 %s 的 LBA 为负（first=%d, last=%d）" % (name, first, last))
+        if last < first:
+            errs.append("分区 %s 的长度为 0 或负（first=%d, last=%d）"
+                        % (name, first, last))
         if total_lba and last >= total_lba:
             errs.append("分区 %s 越界（last_lba=%d ≥ 总 LBA %d）" % (name, last, total_lba))
     for (na, _ga, fa, la), (nb, _gb, fb, _lb) in zip(

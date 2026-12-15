@@ -235,4 +235,16 @@ def test_resolve_valid_layout_passes():
     assert r[0].last_lba < r[1].first_lba
 
 
+def test_resolve_zero_length_raises():
+    # NEEDRESIZE 的结束 LBA 由后一个分区的起点推导：两个分区 linear_start_addr
+    # 相同时区间塌成 last < first（长度 0）。GPT 表达不了零长度条目，而旧的
+    # 三条不变量（负值/越界/重叠）都放行这种布局，会生成 CRC 合法但无意义的表项。
+    parts = [
+        _sp("a", 0x100000, 0x1000, "NEEDRESIZE", idx=0, dl=True),
+        _sp("b", 0x100000, 0x1000, idx=1, dl=True),
+    ]
+    with pytest.raises(ValueError, match="长度为 0 或负"):
+        resolve_layout(parts, 0x10000000, 4096)
+
+
 needs_pkg  # 保留引用，避免 lint 未使用告警
