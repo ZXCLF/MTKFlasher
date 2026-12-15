@@ -25,30 +25,21 @@ from ..fluent import (
 )
 
 from .. import backup
+from ..util import ANSI_RE, hsize
 from .. import config
 from .. import theme
-
-
-def _hsize(n):
-    n = float(n or 0)
-    for u in ("B", "KB", "MB", "GB"):
-        if n < 1024 or u == "GB":
-            return ("%.0f %s" if u == "B" else "%.2f %s") % (n, u)
-        n /= 1024
-    return "%.2f GB" % n
 
 
 # mtkclient 连接时会打印存储探测信息，据此判定 UFS / EMMC 及扇区大小：
 #   UFS → "UFS Blocksize: 0x1000"（0x1000 = 4096）
 #   EMMC → "EMMC Boot1 Size: ..." / "EMMC USER Size: ..."（扇区固定 512）
-RE_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 RE_UFS_BLOCK = re.compile(r"UFS Blocksize:\s*(0x[0-9A-Fa-f]+)")
 RE_EMMC_MARK = re.compile(r"EMMC (?:Boot1|USER) Size:")
 
 
 def _detect_storage_from_log(text):
     """从一行 mtkclient 日志里判定 (存储类型, 扇区大小)；未识别返回 None。"""
-    clean = RE_ANSI.sub("", text)
+    clean = ANSI_RE.sub("", text)
     m = RE_UFS_BLOCK.search(clean)
     if m:
         # UFS blocksize 即扇区大小；非 512/4096 的异常值仍按 UFS 默认 4096
@@ -295,7 +286,7 @@ class GptPage(QWidget):
             self.table.insertRow(row)
             size = (last - first + 1) * sector
             for col, val in enumerate([name, str(first), str(last),
-                                       _hsize(size)]):
+                                       hsize(size)]):
                 self.table.setItem(row, col, QTableWidgetItem(val))
         self._size_table_to_content()
         self.lbl_pgpt.setText("已分析 %d 个分区，总 %d LBA（来自 %s）"
@@ -419,7 +410,7 @@ class GptPage(QWidget):
             parts.append("存储类型 %s（扇区 %d）"
                          % (self._det_storage.upper(), self._sector))
         if self._det_disk:
-            parts.append("磁盘容量 %s" % _hsize(self._det_disk))
+            parts.append("磁盘容量 %s" % hsize(self._det_disk))
         if parts:
             self.lbl_detect.setText("✓ 已从设备检测到：%s — 生成将据此回填"
                                     % "，".join(parts))
@@ -543,7 +534,7 @@ class GptPage(QWidget):
             self.table.insertRow(row)
             size = (p.last_lba - p.first_lba + 1) * sector
             for col, val in enumerate([p.name, str(p.first_lba),
-                                       str(p.last_lba), _hsize(size)]):
+                                       str(p.last_lba), hsize(size)]):
                 self.table.setItem(row, col, QTableWidgetItem(val))
         self._size_table_to_content()
 

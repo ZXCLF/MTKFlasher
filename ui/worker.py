@@ -26,8 +26,8 @@ import time
 from PySide6.QtCore import QThread, Signal
 
 from . import config, session as sess
+from .util import PCT_RE
 
-RE_PCT = re.compile(r"(\d{1,3})\.\d\s*%")
 MAX_COMMAND_TEXT = 64 * 1024   # 单条命令回传给 GUI 的文本上限
 
 
@@ -123,7 +123,7 @@ class MtkServerSession(QThread):
             while cur["size"] > MAX_COMMAND_TEXT and len(cur["text"]) > 1:
                 cur["size"] -= len(cur["text"].pop(0))
         self.line.emit(text)
-        mm = RE_PCT.findall(text)
+        mm = PCT_RE.findall(text)
         if mm:
             try:
                 self.progress.emit(int(mm[-1]))

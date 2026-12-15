@@ -17,7 +17,6 @@
 import json
 import os
 import queue
-import re
 import shutil
 import signal
 import subprocess
@@ -38,23 +37,14 @@ from ..fluent import (
 )
 
 from .. import config, theme
+from ..util import ANSI_RE, hsize
 
 # 去掉 colorama/ANSI 转义，界面日志只显示纯文本
-RE_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 # oplus_super_packer 已 vendored 进 MTKFlasher（RES/oplus_super_packer，RES=源码根或
 # 打包后的 _internal），含跨平台 partition_tools（Win）/ partition_tools_linux（lpmake/simg2img 等）。
 SUPER_PACKER_DIR = config.SUPER_PACKER_DIR
 SUPER_PACKER_PY = config.SUPER_PACKER_PY
-
-
-def _hsize(n):
-    n = float(n or 0)
-    for u in ("B", "KB", "MB", "GB"):
-        if n < 1024 or u == "GB":
-            return ("%.0f %s" if u == "B" else "%.2f %s") % (n, u)
-        n /= 1024
-    return "%.2f GB" % n
 
 
 class SuperPackerWorker(QThread):
@@ -147,7 +137,7 @@ class SuperPackerWorker(QThread):
             if b:
                 s = b.decode("utf-8", "replace")
                 chunks.append(s)
-                self.line.emit(RE_ANSI.sub("", s))
+                self.line.emit(ANSI_RE.sub("", s))
             if self._stop:
                 break
             if time.time() > deadline:
@@ -406,7 +396,7 @@ class SuperPage(QWidget):
             self.table.insertRow(row)
             self.table.setItem(row, 0, QTableWidgetItem(p.get("name", "")))
             self.table.setItem(row, 1, QTableWidgetItem(p.get("group_name", "")))
-            self.table.setItem(row, 2, QTableWidgetItem(_hsize(int(p.get("size", 0)))))
+            self.table.setItem(row, 2, QTableWidgetItem(hsize(int(p.get("size", 0)))))
             path = p.get("path") or "（B 槽留空）"
             self.table.setItem(row, 3, QTableWidgetItem(path))
 
@@ -426,7 +416,7 @@ class SuperPage(QWidget):
         out = out or self._expected_out()
         if out and os.path.isfile(out):
             self._super_img = out
-            size = _hsize(os.path.getsize(out))
+            size = hsize(os.path.getsize(out))
             self.lbl_status.setText("✓ 检测到已有 super.img（%s）：\n%s" % (size, out))
         else:
             self._super_img = ""
@@ -620,7 +610,7 @@ class SuperPage(QWidget):
                        "将把以下镜像写入设备 super 分区（%s）：\n%s\n\n"
                        "super 含全部动态分区（system/vendor/odm/my_* 等），刷错或写入不匹配"
                        "的镜像会导致设备无法启动，且不可撤销。\n\n确定继续？"
-                       % (_hsize(os.path.getsize(img)), img)):
+                       % (hsize(os.path.getsize(img)), img)):
             return
         self.main.run_command(["w", "super", img], kind="write",
                               label="刷写 super")

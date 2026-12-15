@@ -7,8 +7,9 @@
 import re
 from collections import deque
 
+from .util import ANSI_RE, PCT_RE
+
 # ---------------- 输出清洗 ----------------
-RE_ANSI = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 RE_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 # ---------------- 设备 / DA 阶段 ----------------
@@ -62,7 +63,7 @@ MAX_RAW_LINES = 5000
 
 def clean(text):
     """去掉 ANSI 颜色码和控制字符。"""
-    text = RE_ANSI.sub("", text)
+    text = ANSI_RE.sub("", text)
     text = RE_CTRL.sub("", text)
     return text
 
@@ -194,7 +195,7 @@ class Session(object):
         s = raw.strip()
 
         # 进度百分比（上传/读写阶段）
-        mp = RE_PCT.search(s)
+        mp = PCT_RE.search(s)
         if mp:
             try:
                 pct = int(mp.group(1))

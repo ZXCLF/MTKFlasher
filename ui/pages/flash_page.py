@@ -29,19 +29,11 @@ from ..fluent import (
 )
 
 from .. import config, tasks, theme
+from ..util import hsize
 from .. import flash_plan as fp
 from .. import sparse
 from .. import payload as pl
 from .payload_page import PayloadWorker
-
-
-def _hsize(n):
-    n = float(n or 0)
-    for u in ("B", "KB", "MB", "GB"):
-        if n < 1024 or u == "GB":
-            return ("%.0f %s" if u == "B" else "%.2f %s") % (n, u)
-        n /= 1024
-    return "%.2f GB" % n
 
 
 class SparseExpandWorker(QThread):
@@ -409,7 +401,7 @@ class FlashPage(QWidget):
             self.table.setItem(row, 1, QTableWidgetItem(
                 it.name + ("（%s）" % tag if tag else "")))
             self.table.setItem(row, 2, QTableWidgetItem(it.group))
-            self.table.setItem(row, 3, QTableWidgetItem(_hsize(it.size)))
+            self.table.setItem(row, 3, QTableWidgetItem(hsize(it.size)))
             desc = os.path.basename(it.image) if it.image else ""
             if it.logical:
                 desc = it.danger

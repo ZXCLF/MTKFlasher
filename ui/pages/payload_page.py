@@ -23,19 +23,11 @@ from ..fluent import (
 )
 
 from .. import config, theme
+from ..util import hsize
 from .. import payload as pl
 
 # 解包默认输出目录
 DEFAULT_OUT = os.path.join(config.WORK, "payload")
-
-
-def _hsize(n):
-    n = float(n or 0)
-    for u in ("B", "KB", "MB", "GB"):
-        if n < 1024 or u == "GB":
-            return ("%.0f %s" if u == "B" else "%.2f %s") % (n, u)
-        n /= 1024
-    return "%.2f GB" % n
 
 
 class PayloadWorker(QThread):

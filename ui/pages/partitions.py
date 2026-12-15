@@ -16,17 +16,10 @@ from ..fluent import (
 import os
 
 from .. import config, theme
+from ..util import hsize
 from .. import backup as bk
 from .. import rawaddr
 from .raw_dialog import RawAddressDialog
-
-
-def _hsize(n):
-    n = float(n or 0)
-    for u in ("B", "KB", "MB", "GB", "TB"):
-        if n < 1024 or u == "TB":
-            return ("%.0f %s" if u == "B" else "%.2f %s") % (n, u)
-        n /= 1024
 
 
 # 危险分区名单（写入/擦除前需二次确认）
@@ -202,7 +195,7 @@ class PartitionPage(QWidget):
         self.table.setItem(row, 0, item)
         self.table.setItem(row, 1, QTableWidgetItem(name))
         self.table.setItem(row, 2, QTableWidgetItem("0x%x" % ev.get("offset", 0)))
-        self.table.setItem(row, 3, QTableWidgetItem(_hsize(ev.get("size", 0))))
+        self.table.setItem(row, 3, QTableWidgetItem(hsize(ev.get("size", 0))))
         self.table.setItem(row, 4, QTableWidgetItem(""))
         self.meta[name] = ev
         self.lbl_count.setText("共 %d 个分区" % self.table.rowCount())
@@ -228,7 +221,7 @@ class PartitionPage(QWidget):
             self.table.setItem(row, 0, item)
             self.table.setItem(row, 1, QTableWidgetItem(name))
             self.table.setItem(row, 2, QTableWidgetItem("0x%x" % m.get("offset", 0)))
-            self.table.setItem(row, 3, QTableWidgetItem(_hsize(m.get("size", 0))))
+            self.table.setItem(row, 3, QTableWidgetItem(hsize(m.get("size", 0))))
             self.table.setItem(row, 4, QTableWidgetItem(m.get("type", "")))
         self.lbl_count.setText("共 %d 个分区" % self.table.rowCount())
         # 重建后重新应用搜索过滤，避免操作/刷新后过滤丢失（恢复成全部分区）
@@ -503,7 +496,7 @@ class PartitionPage(QWidget):
         size_note = ""
         if plan["size"] > rawaddr.SOFT_LIMIT:
             size_note = ("\n范围较大（%s），读取/写入耗时较长，请耐心等待或缩小范围。"
-                         % _hsize(plan["size"]))
+                         % hsize(plan["size"]))
         if write:
             if not confirm(
                     self, "确认按绝对地址写入",

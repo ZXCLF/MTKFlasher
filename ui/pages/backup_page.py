@@ -20,15 +20,7 @@ from ..fluent import (
 )
 
 from .. import backup, config, tasks, theme
-
-
-def _hsize(n):
-    n = float(n or 0)
-    for u in ("B", "KB", "MB", "GB"):
-        if n < 1024 or u == "GB":
-            return ("%.0f %s" if u == "B" else "%.2f %s") % (n, u)
-        n /= 1024
-    return "%.2f GB" % n
+from ..util import hsize
 
 
 GROUP_LABEL = {
@@ -224,7 +216,7 @@ class BackupPage(QWidget):
             self.table.setItem(row, 1, QTableWidgetItem(name))
             self.table.setItem(row, 2, QTableWidgetItem(
                 GROUP_LABEL.get(group, group)))
-            self.table.setItem(row, 3, QTableWidgetItem(_hsize(size)))
+            self.table.setItem(row, 3, QTableWidgetItem(hsize(size)))
             self._rows.append({"name": name, "size": size, "group": group,
                                "start_lba": start_lba})
         self._populating = False
