@@ -215,13 +215,16 @@ class PartitionPage(QWidget):
         self._rebuild()
 
     def _rebuild(self):
+        # 每条命令收尾都会 load_session -> _rebuild；按分区名记住勾选并恢复，
+        # 否则序列执行中用户的选择会被反复清空。
+        keep = set(self.selected())
         self.table.setRowCount(0)
         for name, m in self.meta.items():
             row = self.table.rowCount()
             self.table.insertRow(row)
             item = QTableWidgetItem()
             item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-            item.setCheckState(Qt.Unchecked)
+            item.setCheckState(Qt.Checked if name in keep else Qt.Unchecked)
             self.table.setItem(row, 0, item)
             self.table.setItem(row, 1, QTableWidgetItem(name))
             self.table.setItem(row, 2, QTableWidgetItem("0x%x" % m.get("offset", 0)))

@@ -197,6 +197,14 @@ class BackupPage(QWidget):
         """从分区表页已解析的 GPT 填充分区列表。"""
         meta = getattr(self.main.tab_part, "meta", {}) or {}
         sector = int(self.main.device_meta.get("sector_size") or 0)
+        # 刷新会重建表格；按分区名记住旧勾选，避免每条命令收尾后用户的选择
+        # 被重置成默认推荐集。新出现的分区才用 is_recommended 默认值。
+        keep = {}
+        if self._rows:
+            for r, old in enumerate(self._rows):
+                item = self.table.item(r, 0)
+                keep[old["name"]] = bool(
+                    item is not None and item.checkState() == Qt.Checked)
         self.table.setRowCount(0)
         self._rows = []
         self._populating = True   # 填充期间屏蔽 itemChanged，避免逐项触发计数
@@ -210,8 +218,8 @@ class BackupPage(QWidget):
             self.table.insertRow(row)
             chk = QTableWidgetItem()
             chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-            chk.setCheckState(Qt.Checked if backup.is_recommended(name)
-                              else Qt.Unchecked)
+            checked = keep.get(name, backup.is_recommended(name))
+            chk.setCheckState(Qt.Checked if checked else Qt.Unchecked)
             self.table.setItem(row, 0, chk)
             self.table.setItem(row, 1, QTableWidgetItem(name))
             self.table.setItem(row, 2, QTableWidgetItem(
