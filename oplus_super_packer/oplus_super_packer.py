@@ -3,8 +3,10 @@ import json
 import sys
 import shlex
 import shutil
+import atexit
 import argparse
 import subprocess
+import tempfile
 
 import colorama
 colorama.init(autoreset=True)
@@ -67,24 +69,6 @@ def exe_cmd(cmd: list[str]) -> None:
         sys.exit(-1)
 
 
-def clean_temp_folder(folder_path: str = ".temp") -> None:
-    if not os.path.exists(folder_path):
-        os.makedirs(folder_path)
-        msg_info(f"Create {folder_path}")
-        return
-    for filename in os.listdir(folder_path):
-        file_path = os.path.join(folder_path, filename)
-        try:
-            if os.path.isfile(file_path) or os.path.islink(file_path):
-                os.unlink(file_path)
-            elif os.path.isdir(file_path):
-                shutil.rmtree(file_path)
-        except Exception as e:
-            msg_error(f'Failed to delete {file_path}. Reason: {e}')
-
-    msg_info(f"Clean {folder_path}")
-
-
 def is_sparse_image(part_path: str) -> bool:
     with open(part_path, 'rb') as f:
         magic = f.read(4)
@@ -94,8 +78,13 @@ def is_sparse_image(part_path: str) -> bool:
 def super_packer(args: argparse.Namespace) -> None:
     if DEBUG_ENABLED:
         print(args)
-    temp_dir = ".temp"
-    clean_temp_folder(temp_dir)
+    # 临时目录必须自成一体：旧实现固定用 CWD 下的 ".temp" 并**递归清空**它，
+    # 而本工具是文档里可直接运行的 CLI，CWD 是用户的当前目录/固件包目录——
+    # 那里若有同名目录会被无确认删光。改为每次新建一个唯一子目录，只创建、
+    # 不删除既有内容；仍放在 CWD 下（而非系统临时目录），这样上层
+    # （Super 重组页）中止时清理它的工作目录即可连带回收这些 GB 级中间镜像。
+    temp_dir = tempfile.mkdtemp(prefix=".temp_", dir=os.getcwd())
+    atexit.register(shutil.rmtree, temp_dir, True)
     # =========================== preparation ===========================
     # check args
     arg_path = args.path
@@ -312,6 +301,10 @@ def super_packer(args: argparse.Namespace) -> None:
         super_img_path = os.path.join(arg_path, 'IMAGES', 'super.img')
     else:
         super_img_path = os.path.join(arg_fullota, 'super.img')
+    # 输出位置固定（lpmake 只接受 --output），覆盖既有 super.img 是正常重打包
+    # 流程，不能拒绝；但至少要明确告知，否则用户会以为上一次的镜像还在。
+    if os.path.exists(super_img_path):
+        msg_warn(f'Overwriting existing {bright_text(super_img_path)}')
     lpmake_cmd.append('--output')
     lpmake_cmd.append(super_img_path)
     msg_warn(shlex.join(lpmake_cmd))
