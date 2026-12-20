@@ -38,6 +38,7 @@ from ..fluent import (
 
 from .. import config, theme
 from ..util import ANSI_RE, hsize
+from ..sparse import is_sparse
 
 # 去掉 colorama/ANSI 转义，界面日志只显示纯文本
 
@@ -611,6 +612,25 @@ class SuperPage(QWidget):
             return
         if not self.main.device_meta.get("sector_size"):
             notify_warning(self, "提示", "请先连接设备并读取分区表。")
+            return
+        # 两道硬拦（此前完全没有，是全应用最危险的一处写入）：
+        #   sparse —— 写进去的是稀疏元数据而不是真实数据，分区内容直接坏掉；
+        #   容量   —— 引擎按 super 分区扇区数写、length=min(fsize,length)，
+        #             镜像超出部分被静默截断，super 里的逻辑分区全部错位。
+        if is_sparse(img):
+            notify_error(self, "镜像是 sparse 格式，已拒绝刷写",
+                         "super.img 是 Android sparse 格式（%s）。\n"
+                         "直接写入会把稀疏元数据当成真实数据，分区内容会坏掉。\n"
+                         "请先展开成 raw 再刷写。" % os.path.basename(img))
+            return
+        cap = int((self.main.tab_part.meta.get("super") or {}).get("size") or 0)
+        size = os.path.getsize(img)
+        if cap and size > cap:
+            notify_error(self, "镜像超过 super 分区容量，已拒绝刷写",
+                         "镜像 %s 为 %s，超过设备 super 分区容量 %s。\n"
+                         "超出部分会被静默截断，super 内的逻辑分区会全部错位。\n"
+                         "请确认 super_def.json 与固件包匹配，或缩小分区布局。"
+                         % (os.path.basename(img), hsize(size), hsize(cap)))
             return
         # super 是关键大分区，刷错=开不了机，强制二次确认
         if not confirm(self, "危险：刷写 super 分区",

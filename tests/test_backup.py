@@ -275,3 +275,41 @@ def test_match_target_platform_mismatch():
     m = bk.Manifest(platform="MT6991")
     errors = bk.match_target(m, {"platform": "MT6893"})
     assert any("平台" in e for e in errors)
+
+
+# ---------------- 写/擦危险分区（确认级别）----------------
+# 这三条守住的是：分区表页单独写 nvram/persist/seccfg 时必须弹危险确认，
+# 此前该页只维护引导链一份名单，一机一码分区漏了。
+
+def test_danger_write_covers_boot_and_identity_partitions():
+    for name in ("preloader", "boot", "lk", "vbmeta", "dtbo"):
+        assert bk.danger_reason(name), name
+    for name in ("nvram", "nvdata", "persist", "seccfg", "proinfo", "frp"):
+        assert bk.danger_reason(name), name
+
+
+def test_danger_reason_normalises_slot_suffix():
+    # A/B 机型 GPT 上是 nvram_a / seccfg_b，必须命中基名
+    assert bk.danger_reason("nvram_a")
+    assert bk.danger_reason("SECCFG_B")
+    assert bk.danger_reason("boot_a")
+
+
+def test_danger_reason_empty_for_ordinary_partitions():
+    for name in ("system", "vendor", "userdata", "", None):
+        assert bk.danger_reason(name) == ""
+
+
+# ---------------- safe_stem ----------------
+
+def test_safe_stem_blocks_traversal():
+    assert bk.safe_stem("../etc/passwd") == ".._etc_passwd"
+    assert bk.safe_stem("..") == "partition"
+    assert bk.safe_stem(".") == "partition"
+    assert bk.safe_stem("") == "partition"
+    assert bk.safe_stem("boot_a") == "boot_a"
+
+
+def test_safe_filename_still_appends_bin():
+    assert bk.safe_filename("boot_a") == "boot_a.bin"
+    assert bk.safe_filename("a b") == "a_b.bin"

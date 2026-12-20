@@ -517,10 +517,15 @@ class BackupPage(QWidget):
         read_len = max(0x10000, 128 * 128 + 4 * ss)
         read_len = min(disk_size, read_len) if disk_size else read_len
         read_len = (read_len // ss) * ss if ss else read_len
-        self.main.run_command(
-            ["ro", "0x0", hex(read_len), os.path.join(tmp, "primary.bin")],
-            kind="read", label="读取当前 GPT",
-            cb=lambda rc, to: self._restore_gpt_read(rc))
+        if not self.main.run_command(
+                ["ro", "0x0", hex(read_len), os.path.join(tmp, "primary.bin")],
+                kind="read", label="读取当前 GPT",
+                cb=lambda rc, to: self._restore_gpt_read(rc)):
+            # 会话建不起来时 cb 永不触发，必须自己复位，否则标签永久停在"正在读取…"
+            self.lbl_restore.setText("恢复已中止：无法建立设备会话")
+            notify_error(self, "无法读取当前 GPT",
+                         "命令未提交：无法建立设备会话，未做任何写入。\n"
+                         "请重新连接设备后重试。")
 
     def _restore_gpt_read(self, rc):
         """读到当前 GPT 后做目标匹配；不匹配直接拒绝，匹配则确认后刷写。"""
@@ -614,6 +619,18 @@ class BackupPage(QWidget):
                         "部分 UFS 盘尾越界会失败，失败不影响启动、不中断恢复\n"
                         % backup_off)
 
+        # 恢复前的容量校验：引擎按设备 GPT 的分区扇区数写，writeflash 里是
+        # length = min(fsize, length)，镜像超出分区的部分会被静默截断（数据损坏）。
+        # 刷写页的 preflight 有这道硬拦，恢复路径此前没有，这里补齐。
+        errs, warns = self._verify_restore_sizes(m, d)
+        for w in warns:
+            self.main.append_log("[恢复] %s\n" % w)
+        if errs:
+            self.lbl_restore.setText("恢复被拒绝：镜像与分区容量不符")
+            notify_error(self, "恢复被拒绝",
+                         "以下分区无法恢复，已拒绝整个恢复：\n" + "\n".join(errs))
+            return
+
         if not self._confirm_restore(m, names + [i.name for i in pre]):
             self.lbl_restore.setText("已取消恢复")
             return
@@ -629,6 +646,44 @@ class BackupPage(QWidget):
                 "[恢复] 请先在分区表页「检测当前槽」，再用「写入 preloader 到激活槽」\n"
                 "[恢复] 选择备份目录里的 %s 手动刷到激活槽（写错槽会变砖）。\n"
                 % (boots, pre[0].file))
+
+    def _verify_restore_sizes(self, m, directory):
+        """校验备份镜像与目标分区的容量关系，返回 (errors, warnings)。
+
+        两条不变量：
+          1. 镜像实际大小必须等于 manifest 记录的 size_bytes —— 不符说明备份
+             目录里的文件被换过或写坏。SHA256 也能发现，但这条能给出可读原因。
+          2. 设备侧能取到该分区容量时，镜像不得大于它 —— 超出部分会被引擎静默
+             截断。取不到容量（GPT 损坏、该分区不在当前表里）时只告警不阻断：
+             这正是「重建 GPT 后恢复」的合法场景。
+        """
+        errors, warnings = [], []
+        meta = getattr(getattr(self.main, "tab_part", None), "meta", None) or {}
+        missing = []
+        for item in m.items:
+            if backup.is_preloader_raw(item.name):
+                continue      # 引导区裸镜像走人工流程，容量另有硬拦
+            path = os.path.join(directory, item.file)
+            try:
+                actual = os.path.getsize(path)
+            except OSError:
+                continue      # 缺文件已由 verify_backup 报过
+            if item.size_bytes and actual != item.size_bytes:
+                errors.append("「%s」镜像 %d 字节，与清单记录 %d 字节不一致"
+                              % (item.name, actual, item.size_bytes))
+                continue
+            cap = int((meta.get(item.name) or {}).get("size") or 0)
+            if cap:
+                if actual > cap:
+                    errors.append("「%s」镜像 %d 字节，超过设备分区容量 %d 字节"
+                                  "（超出部分会被静默截断）" % (item.name, actual, cap))
+            else:
+                missing.append(item.name)
+        if missing:
+            warnings.append("%d 个分区不在当前分区表中，跳过容量校验：%s"
+                            % (len(missing), "、".join(missing[:8])
+                               + ("…" if len(missing) > 8 else "")))
+        return errors, warnings
 
     def _restore_done(self, results):
         ok = sum(1 for rc, _ in results if rc == 0)

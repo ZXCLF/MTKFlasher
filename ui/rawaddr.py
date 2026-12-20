@@ -36,7 +36,7 @@ def _hex(v, name):
     return int(s, 16)
 
 
-def prepare(unit, start, size, filename, write=False):
+def prepare(unit, start, size, filename, write=False, region_size=0):
     """校验参数并生成一条 mtkclient ro/wo 命令。
 
     unit     — USER / BOOT_1 / BOOT_2（决定 --parttype）
@@ -45,6 +45,8 @@ def prepare(unit, start, size, filename, write=False):
                只由调用方提示耗时与风险，本函数不阻止
     filename — 读取的输出文件 / 写入的源文件（绝对路径）
     write    — False=读取（ro），True=写入（wo）
+    region_size — 写入 boot 硬件区时该区的实际容量（0 = 未知，跳过校验）。
+               boot1/boot2 走裸写、不 clamp 到区容量，超出会溢出覆盖相邻存储。
 
     返回 dict：{unit, parttype, start, size, file, args}；args 可直接喂 run_command。
     校验失败抛 ValueError，由调用方（对话框）转成 notify_error。
@@ -64,8 +66,13 @@ def prepare(unit, start, size, filename, write=False):
     if write and os.path.getsize(filename) > size_i:
         raise ValueError("源文件（%d 字节）大于指定大小（%d 字节）"
                          % (os.path.getsize(filename), size_i))
-    args = ["wo" if write else "ro", "0x%x" % start_i, "0x%x" % size_i, filename]
     parttype = UNITS[unit]
+    if write and parttype and region_size and size_i > region_size:
+        raise ValueError(
+            "写入范围 %d 字节超过 %s 引导区容量 %d 字节：\n"
+            "boot 区走裸写、不按区容量截断，超出部分会溢出覆盖相邻存储导致硬砖。"
+            % (size_i, parttype, region_size))
+    args = ["wo" if write else "ro", "0x%x" % start_i, "0x%x" % size_i, filename]
     if parttype:
         args += ["--parttype", parttype]
     return {"unit": unit, "parttype": parttype, "start": start_i, "size": size_i,

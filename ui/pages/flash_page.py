@@ -30,6 +30,7 @@ from ..fluent import (
 
 from .. import config, tasks, theme
 from ..util import hsize
+from .. import backup as bk
 from .. import flash_plan as fp
 from .. import sparse
 from .. import payload as pl
@@ -52,7 +53,9 @@ class SparseExpandWorker(QThread):
             mapping = {}
             total = len(self.items)
             for i, it in enumerate(self.items):
-                dst = os.path.join(expand_dir, "raw_%s.img" % it.name)
+                # 分区名来自 scatter/payload（外部输入），拼进路径前必须清洗：
+                # 名字里带 / 或 .. 会写到临时目录之外。
+                dst = os.path.join(expand_dir, "raw_%s.img" % bk.safe_stem(it.name))
                 self.progress.emit(i, total, it.name)
                 sparse.expand(it.image, dst)
                 mapping[it.name] = dst

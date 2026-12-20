@@ -22,10 +22,9 @@ from .. import rawaddr
 from .raw_dialog import RawAddressDialog
 
 
-# 危险分区名单（写入/擦除前需二次确认）
-CRITICAL = {"preloader", "preloader_a", "preloader_b", "lk", "lk_a", "lk_b",
-            "boot", "boot_a", "boot_b", "recovery", "recovery_a", "recovery_b",
-            "tee1", "tee2", "md1img", "spmfw", "scp", "ssp", "mcupm", "gz"}
+# 危险分区的确认级别由 ui.backup.danger_reason 统一给出（引导链 / 基带 /
+# 一机一码 / 槽位结构），本页不再维护自己的名单——此前这里只有引导链一份，
+# 导致单独写 nvram / persist / seccfg 只弹普通确认。
 
 
 class PartitionPage(QWidget):
@@ -365,13 +364,14 @@ class PartitionPage(QWidget):
         mode = self._erase_mode()
         depth = ("完整擦除（逐扇区写零，耗时较长）" if mode == "full"
                  else "快速擦除（FORMAT，秒级）")
-        crit = [p for p in sel if p.lower() in CRITICAL or "preloader" in p.lower()]
+        crit = [(p, bk.danger_reason(p)) for p in sel if bk.danger_reason(p)]
         if crit:
             if not self._confirm("危险：包含关键分区",
-                                 "所选包含关键分区：%s\n擦除可能导致设备无法启动。\n"
+                                 "所选包含关键分区：\n%s\n\n"
                                  "擦除方式：%s\n\n"
                                  "全部 %d 个分区：%s\n\n确定继续吗？"
-                                 % (", ".join(crit), depth, len(sel),
+                                 % ("\n".join("    %s — %s" % (n, r) for n, r in crit[:6]),
+                                    depth, len(sel),
                                     ", ".join(sel[:6]) + ("…" if len(sel) > 6 else ""))):
                 return
         else:
@@ -465,10 +465,11 @@ class PartitionPage(QWidget):
                 return
         if not self._confirm_factory(sel):
             return
-        if part.lower() in CRITICAL or "preloader" in part.lower():
+        reason = bk.danger_reason(part)
+        if reason:
             if not self._confirm("危险：写入关键分区",
-                                 "分区「%s」是关键分区，写错可能导致设备无法启动。\n"
-                                 "镜像: %s\n\n确定继续吗？" % (part, os.path.basename(img))):
+                                 "分区「%s」：%s。\n镜像: %s\n\n确定继续吗？"
+                                 % (part, reason, os.path.basename(img))):
                 return
         else:
             if not self._confirm("确认写入", "将把镜像写入分区「%s」，该操作不可撤销。\n"
@@ -500,7 +501,13 @@ class PartitionPage(QWidget):
         读取（≤16MB 单命令）直接 run_command(kind=read)；写入先做双重确认——
         绝对地址绕过 GPT 保护，写错位置可能损坏数据甚至变砖。
         """
-        dlg = RawAddressDialog(self)
+        md = self.main.device_meta
+        # 写 boot 硬件区时的容量上限：boot1/boot2 走裸写、不按区容量截断，
+        # 超出会溢出覆盖相邻存储。DA 未探测到容量时退回 4MB（与 preloader
+        # 写入路径同一口径）。
+        dlg = RawAddressDialog(self, boot_sizes={
+            b: bk.preloader_region_size(md, b) or bk.PRELOADER_REGION_SIZE
+            for b in ("boot1", "boot2")})
         if dlg.exec() != QDialog.Accepted:
             return
         plan = dlg.plan()
@@ -512,6 +519,10 @@ class PartitionPage(QWidget):
         if plan["size"] > rawaddr.SOFT_LIMIT:
             size_note = ("\n范围较大（%s），读取/写入耗时较长，请耐心等待或缩小范围。"
                          % hsize(plan["size"]))
+        if write and plan["parttype"]:
+            size_note += ("\n已按 %s 引导区容量 %s 校验写入上限。"
+                          % (plan["parttype"], hsize(bk.preloader_region_size(
+                              md, plan["parttype"]) or bk.PRELOADER_REGION_SIZE)))
         if write:
             if not confirm(
                     self, "确认按绝对地址写入",
@@ -686,9 +697,11 @@ class PartitionPage(QWidget):
             pass
         self._slot_target = slot
         # 第一步：读 misc 镜像；完成回调里改字节并发起写回
-        self.main.run_command(
-            ["r", "misc", path], kind="read", label="读取 misc（切槽）",
-            cb=lambda rc, to: self._slot_switch_write(path, rc))
+        if not self.main.run_command(
+                ["r", "misc", path], kind="read", label="读取 misc（切槽）",
+                cb=lambda rc, to: self._slot_switch_write(path, rc)):
+            notify_error(self, "切槽失败",
+                         "命令未提交：无法建立设备会话，请重新连接后重试。")
 
     def _slot_switch_write(self, path, rc):
         """读 misc 完成后：改 0x800 两字节为目标槽，再发起写回。"""
@@ -705,10 +718,12 @@ class PartitionPage(QWidget):
         except Exception as e:
             notify_error(self, "切槽失败", str(e))
             return
-        self.main.run_command(
-            ["w", "misc", path], kind="write",
-            label="写入槽位 %s" % self._slot_target,
-            cb=lambda rc2, to: self._slot_switch_done(rc2))
+        if not self.main.run_command(
+                ["w", "misc", path], kind="write",
+                label="写入槽位 %s" % self._slot_target,
+                cb=lambda rc2, to: self._slot_switch_done(rc2)):
+            notify_error(self, "切槽失败",
+                         "写入命令未提交：无法建立设备会话，misc 未被修改。")
 
     def _slot_switch_done(self, rc):
         """写回完成：刷新槽位标签并提示结果。"""

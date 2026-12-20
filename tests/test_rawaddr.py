@@ -151,3 +151,38 @@ def test_prepare_soft_limit_not_enforced():
     # SOFT_LIMIT(16MB) 只是提示阈值，不阻止更大 size（由调用方提示风险）
     r = rawaddr.prepare("USER", 0x0, rawaddr.SOFT_LIMIT * 2, "/tmp/o.bin")
     assert r["size"] == rawaddr.SOFT_LIMIT * 2
+
+
+def test_boot_region_write_over_capacity_rejected(tmp_path):
+    # boot1/boot2 走裸写、不按区容量截断：超出会溢出覆盖相邻存储 => 硬砖。
+    src = tmp_path / "pl.bin"
+    src.write_bytes(b"\x00" * 0x1000)
+    with pytest.raises(ValueError) as e:
+        rawaddr.prepare("BOOT_1", "0x0", "0x200000", str(src), write=True,
+                        region_size=0x100000)
+    assert "引导区容量" in str(e.value)
+
+
+def test_boot_region_write_within_capacity_ok(tmp_path):
+    src = tmp_path / "pl.bin"
+    src.write_bytes(b"\x00" * 0x1000)
+    plan = rawaddr.prepare("BOOT_1", "0x0", "0x1000", str(src), write=True,
+                           region_size=0x100000)
+    assert plan["parttype"] == "boot1"
+    assert plan["args"][0] == "wo"
+
+
+def test_user_unit_ignores_region_size(tmp_path):
+    # USER 区不是 boot 硬件区，容量上限不适用
+    src = tmp_path / "x.bin"
+    src.write_bytes(b"\x00" * 0x1000)
+    plan = rawaddr.prepare("USER", "0x0", "0x200000", str(src), write=True,
+                           region_size=0x100000)
+    assert plan["parttype"] is None
+
+
+def test_boot_region_read_not_limited(tmp_path):
+    # 读取由引擎 clamp，不需要在这层拦
+    plan = rawaddr.prepare("BOOT_2", "0x0", "0x200000", str(tmp_path / "o.bin"),
+                           write=False, region_size=0x100000)
+    assert plan["args"][0] == "ro"

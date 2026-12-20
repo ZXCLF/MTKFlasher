@@ -90,6 +90,47 @@ CATEGORY_LABEL = {
 }
 
 
+# ---------------- 写/擦危险分区（确认级别，非默认勾选口径）----------------
+# 这里回答的是"单独写或擦这个分区，会不会不可逆地毁掉设备"，只用于决定弹哪种
+# 确认框（分区表页的写/擦），不参与备份分组，也不参与固件包默认勾选
+# （后者是 flash_plan.DANGEROUS，回答的是另一个问题：固件刷写该不该默认带上它）。
+# 键为不含 _a/_b 槽后缀的基名，匹配经 _slot_base 归一化。
+_R_BOOT = "引导链分区：写错或写入不完整会导致设备无法启动"
+_R_RF = "基带/射频校准：覆盖后可能丢 IMEI、无信号或 MAC 变化，固件包无法恢复"
+_R_ID = "一机一码/安全数据：出厂逐台写入，覆盖后不可再生，可能锁死设备"
+_R_SLOT = "引导控制结构：存 A/B 槽位标志与校验状态，写错会启动到错误槽位"
+
+DANGER_WRITE = {
+    # 引导链
+    "preloader": "第一级引导，刷错或写不完整会无法进入 preloader（硬砖）",
+    "lk": _R_BOOT, "bootloader": _R_BOOT, "boot": _R_BOOT,
+    "init_boot": _R_BOOT, "vendor_boot": _R_BOOT, "recovery": _R_BOOT,
+    "dtbo": _R_BOOT, "tee": _R_BOOT, "tee1": _R_BOOT, "tee2": _R_BOOT,
+    "gz": _R_BOOT, "md1img": _R_BOOT, "spmfw": _R_BOOT, "scp": _R_BOOT,
+    "ssp": _R_BOOT, "mcupm": _R_BOOT,
+    "vbmeta": "校验启动元数据：写错会触发 verified boot 失败，无法开机",
+    "vbmeta_system": "校验启动元数据：写错会触发 verified boot 失败，无法开机",
+    "vbmeta_vendor": "校验启动元数据：写错会触发 verified boot 失败，无法开机",
+    # 基带 / 射频校准
+    "nvram": _R_RF, "nvdata": _R_RF, "md_sec": _R_RF,
+    "connsys_bt": _R_RF, "connsys_wifi": _R_RF,
+    # 一机一码 / 安全数据
+    "seccfg": "引导锁状态与防回滚计数，写错可能永久锁死引导",
+    "frp": _R_ID, "proinfo": _R_ID, "persist": _R_ID, "otp": _R_ID,
+    "sec1": _R_ID, "protect1": _R_ID, "protect2": _R_ID, "ocdt": _R_ID,
+    "oplus_custom": _R_ID, "splash_odm": _R_ID,
+    "oplusreserve1": _R_ID, "oplusreserve2": _R_ID, "oplusreserve3": _R_ID,
+    "oplusreserve5": _R_ID, "oplusreserve6": _R_ID, "nvcfg": _R_ID,
+    # 槽位 / 引导控制结构
+    "misc": _R_SLOT, "para": _R_SLOT, "vb": _R_SLOT, "flashinfo": _R_SLOT,
+}
+
+
+def danger_reason(name):
+    """返回单独写/擦该分区的危险原因；空串 = 可当普通分区处理。"""
+    return DANGER_WRITE.get(_slot_base(name).lower(), "")
+
+
 class BackupError(Exception):
     pass
 
@@ -148,8 +189,18 @@ def category_names(name):
     return {c for c in CATEGORIES if in_category(name, c)}
 
 
+def safe_stem(name):
+    """分区名 → 可安全用作文件名的片段（不含扩展名）。
+
+    分区名来自设备 GPT 或 scatter XML，属外部输入，可能含 / 或 ..，
+    拼进路径前必须清洗。"." 与 ".." 清洗后仍是路径特殊项，单独挡掉。
+    """
+    s = re.sub(r"[^A-Za-z0-9_.-]+", "_", name or "")
+    return "partition" if s in ("", ".", "..") else s
+
+
 def safe_filename(name):
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", name or "partition") + ".bin"
+    return safe_stem(name) + ".bin"
 
 
 def sha256_file(path):

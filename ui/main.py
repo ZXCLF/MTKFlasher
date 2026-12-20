@@ -993,6 +993,8 @@ class MainWindow(FluentWindow):
         if not self._ensure_srv_session(port_override):
             self.append_log("[错误] 无法建立设备会话，命令未提交\n")
             self.sm.state = AppState.IDLE
+            # 兜底文案：调用方若忘了检查返回值，界面也不会停在"正在…"的假进度上。
+            self.lbl_op.setText("命令未提交：无法建立设备会话")
             return False
         self.busy = True
         self._aborting = False   # 新命令清除上次的中止标志

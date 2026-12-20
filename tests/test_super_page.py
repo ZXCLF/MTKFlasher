@@ -17,3 +17,44 @@ def test_browse_out_unpacks_three_tuple(win, monkeypatch):
     page = win.tab_super
     page._browse_out(page.in_preload, "选择 my_preload 镜像")
     assert page.in_preload.text() == "/tmp/preload.img"
+
+
+def _prepare_flash(win, monkeypatch, tmp_path, payload):
+    """把页面置于"可刷写"状态，返回 (page, 错误收集列表)。"""
+    img = tmp_path / "super.img"
+    img.write_bytes(payload)
+    page = win.tab_super
+    page._super_img = str(img)
+    win.device_meta["sector_size"] = 4096
+    errs = []
+    monkeypatch.setattr(super_page, "notify_error", lambda *a, **k: errs.append(a))
+    monkeypatch.setattr(super_page, "notify_warning", lambda *a, **k: errs.append(a))
+    monkeypatch.setattr(super_page, "confirm", lambda *a, **k: True)
+    return page, errs
+
+
+def test_flash_super_rejects_sparse_image(win, monkeypatch, tmp_path):
+    page, errs = _prepare_flash(win, monkeypatch, tmp_path, b"\x00" * 16)
+    monkeypatch.setattr(super_page, "is_sparse", lambda p: True)
+    page._flash_super()
+    assert errs and "sparse" in str(errs[0][1])
+
+
+def test_flash_super_rejects_image_over_partition_capacity(win, monkeypatch, tmp_path):
+    page, errs = _prepare_flash(win, monkeypatch, tmp_path, b"\x00" * 4096)
+    monkeypatch.setattr(super_page, "is_sparse", lambda p: False)
+    monkeypatch.setattr(win.tab_part, "meta", {"super": {"size": 1024}})
+    page._flash_super()
+    assert errs and "超过 super 分区容量" in str(errs[0][1])
+
+
+def test_flash_super_proceeds_when_within_capacity(win, monkeypatch, tmp_path):
+    page, errs = _prepare_flash(win, monkeypatch, tmp_path, b"\x00" * 1024)
+    monkeypatch.setattr(super_page, "is_sparse", lambda p: False)
+    monkeypatch.setattr(win.tab_part, "meta", {"super": {"size": 4096}})
+    submitted = []
+    monkeypatch.setattr(win, "run_command",
+                        lambda args, **k: submitted.append(args) or True)
+    page._flash_super()
+    assert errs == []
+    assert submitted and submitted[0][:2] == ["w", "super"]
