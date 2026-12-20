@@ -75,6 +75,29 @@
 </details>
 
 <details>
+<summary><b>LK 修补</b> — 按指令语义修补 lk.img：伪装回锁 / 去黄字 / 去写保护</summary>
+
+> [!WARNING]
+> **刷入修补后的 LK 前必须先清除数据。** 修补会改变 BL 锁定状态，TEE 无法解密旧数据——不清数据直接刷，设备会卡在解密 / 启动失败。请先在「分区表」页擦除 `userdata`（或恢复出厂），再刷 `lk`。
+>
+> **修补后 LK 不保证正确。** 仅在 OPPO / 一加系列实测通过，其他品牌理论上可用但未经验证。刷入前请确保有可回滚的原机 `lk` 备份。
+
+内置 `lk_patch`用内嵌的 AArch64 迷你反汇编器，按指令语义结构动态定位修补点，不写死偏移，因此不依赖固件版本。纯本地、不碰设备，只产出 `<镜像>_patched.img`。
+
+| 修补项 | 作用 |
+|---|---|
+| 伪装回锁 | 锁定状态读取 / 检查 / 写回改为返回 0，强制显示已锁定 |
+| 去黄字警告 | Orange 状态分发分支改为无条件跳过 |
+| 去写保护 | UFS 写保护门控与 `cbz` 分支改为立即通过 |
+| bl2 安全校验 | **不受勾选控制**：镜像含 `bl2_ext` 就自动执行 |
+
+最后一条不是可选项：它把 EL3 的校验策略改成恒返回 0，之后加载的镜像不再校验——也就是"免授权深刷"，`bl2_ext` 一改，整条信任链就不再校验。
+
+页面分「分析（不写文件）」和「修补并保存」两步：先 dry-run 出命中表，看清要改哪几处、哪些已经改过，再落盘。刷入走「分区表」页的写入 `lk`，那里已有危险确认。
+
+</details>
+
+<details>
 <summary><b>raw 读写</b> — 自定义绝对地址读写</summary>
 
 GPT 损坏时按物理偏移直接读写 flash，用于救回关键数据。写入前二次确认。
@@ -141,7 +164,7 @@ pyinstaller MTKFlasher.spec --noconfirm --clean 		# pip
 
 ## 测试
 
-项目自带一套离线单测，覆盖刷机流程里出错代价最高的纯逻辑（绝对地址计算、GPT 生成与解析、输出解析器、刷写计划、备份校验、sparse 展开、DA/Auth 自动探测与运行时路径），全部不碰设备、不碰 GUI，秒级跑完。
+项目自带一套离线单测，覆盖刷机流程里出错代价最高的纯逻辑（绝对地址计算、GPT 生成与解析、输出解析器、刷写计划、备份校验、sparse 展开、LK 指令解码、DA/Auth 自动探测与运行时路径），全部不碰设备、不碰 GUI，秒级跑完。
 
 ```bash
 uv sync --group dev        # 装 pytest（dev 依赖组）
@@ -152,7 +175,7 @@ uv run pytest              # 跑全部测试
 
 | 档位 | 覆盖模块 | 重点 |
 |---|---|---|
-| 变砖风险 | `rawaddr`、`gpt`、`backup` | 绝对地址校验、GPT 生成与 round-trip、备份 SHA256/容量/GUID 校验、危险分区分类 |
+| 变砖风险 | `rawaddr`、`gpt`、`backup`、`lk_patch` | 绝对地址校验、GPT 生成与 round-trip、备份 SHA256/容量/GUID 校验、危险分区分类、AArch64 指令解码与 MTK 容器定位 |
 | 核心逻辑 | `session`、`flash_plan` | mtkclient 输出解析、刷写计划与 preflight 拒绝路径 |
 | 数据处理 | `sparse`、`scatter` | sparse 判定与四种 chunk 展开、错误分支 |
 | 环境/配置 | `config` | DA/Auth 自动探测、`data/` 路径（源码 vs 冻结）、`ensure_dirs` |
@@ -160,7 +183,7 @@ uv run pytest              # 跑全部测试
 测试用真实数据驱动：解析器跑的是实机 mtkclient 日志，刷写计划跑的是一份真实 ColorOS 深刷包，备份校验跑的是真机 `misc.bin`。
 
 > [!NOTE]
-> 部分集成测试依赖一份真实固件包，通过环境变量 `MTKFLASHER_PKG` 指向包含 scatter 与镜像的目录；未设置时这些用例自动跳过，其余测试不受影响。
+> 部分集成测试依赖真实数据：`MTKFLASHER_PKG` 指向一份含 scatter 与镜像的固件包，`MTKFLASHER_LK` 指向一份真实 `lk.img`。未设置时相关用例自动跳过，其余测试不受影响。
 
 ## 使用
 
@@ -216,10 +239,11 @@ main.py                 # 入口：GUI 启动 / --selftest 自检 / Windows 自�
 │   ├── main.py         #   主窗口、连接设置、设备概览、运行日志
 │   ├── fluent.py       #   Fluent 控件适配层（明暗主题、非阻塞通知）
 │   ├── worker.py       #   mtkclient 子进程会话（常驻 server，一次握手多命令）
-│   └── pages/          #   分区表 / 备份 / GPT / 刷写 / payload / super / 工具 各功能页
+│   └── pages/          #   分区表 / 备份 / GPT / 刷写 / payload / super / LK / 工具 各功能页
 ├── mtk.py              # mtkclient 引擎命令行包装（含常驻 server 模式）
 ├── mtkclient/          # 上游 bkerler/mtkclient 引擎（vendored）
 ├── mtk_gpt/            # scatter → GPT 镜像生成
+├── lk_patch/           # lk.img 指令级修补
 ├── oplus_super_packer/ # super.img 重组（内置 lpmake 等工具）
 └── payload_dumper/     # payload.bin 解包
 ```
