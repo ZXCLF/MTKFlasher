@@ -230,10 +230,30 @@ def test_read_rejects_entries_crc_mismatch(pgpt_bytes, write_pgpt):
 # 只做自家 writer↔reader 的 round-trip 是不够的：两边共享同一个误解时测试仍全绿。
 # 把 PGPT/SGPT 按真实几何摆进一张稀疏盘，交给 util-linux 的 fdisk 解析。
 
+def _util_linux_fdisk():
+    """返回 util-linux 的 fdisk；否则 None。
+
+    不能只判断 shutil.which("fdisk")：macOS 的 /usr/sbin/fdisk 是 BSD 版，
+    只认 MBR、没有 -l 和 -b；busybox 的 fdisk 同样是精简版。它们都"存在"，
+    但解析不了 GPT，会让本用例失败而不是跳过。
+    """
+    path = shutil.which("fdisk")
+    if not path:
+        return None
+    try:
+        out = subprocess.run([path, "--version"], capture_output=True, text=True,
+                             timeout=10, env={**os.environ, "LC_ALL": "C"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if "util-linux" not in (out.stdout + out.stderr).lower():
+        return None
+    return path
+
+
 def test_generated_images_are_readable_by_fdisk(scatter, tmp_path):
-    fdisk = shutil.which("fdisk")
+    fdisk = _util_linux_fdisk()
     if not fdisk:
-        pytest.skip("fdisk 未安装，跳过第三方校验")
+        pytest.skip("需要 util-linux 的 fdisk（Windows/macOS/busybox 上没有），跳过第三方校验")
 
     pgpt, sgpt = _generate(scatter, tmp_path / "out")
     p, s = pgpt.read_bytes(), sgpt.read_bytes()
@@ -254,3 +274,33 @@ def test_generated_images_are_readable_by_fdisk(scatter, tmp_path):
     assert "GPT PMBR size mismatch" not in out
     # 分区起点来自 scatter：boot 256、system 8448
     assert "256" in out and "8448" in out
+
+
+# ---------------- fdisk 探针本身的测试 ----------------
+# 探针判断错会静默变成"测试跳过"，所以它自己也要被测：伪造一个非 util-linux 的
+# fdisk（模拟 macOS 的 BSD 版），必须被拒绝。
+
+def _fake_fdisk(tmp_path, output):
+    p = tmp_path / "fdisk"
+    p.write_text("#!/bin/sh\necho '%s'\n" % output)
+    p.chmod(0o755)
+    return str(p)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="伪造 fdisk 用 shell 脚本，仅 POSIX")
+def test_fdisk_gate_rejects_bsd_fdisk(tmp_path, monkeypatch):
+    fake = _fake_fdisk(tmp_path, "fdisk: illegal option -- -")
+    monkeypatch.setattr(shutil, "which", lambda _n: fake)
+    assert _util_linux_fdisk() is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="伪造 fdisk 用 shell 脚本，仅 POSIX")
+def test_fdisk_gate_accepts_util_linux(tmp_path, monkeypatch):
+    fake = _fake_fdisk(tmp_path, "fdisk from util-linux 2.42.4")
+    monkeypatch.setattr(shutil, "which", lambda _n: fake)
+    assert _util_linux_fdisk() == fake
+
+
+def test_fdisk_gate_returns_none_when_absent(monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda _n: None)
+    assert _util_linux_fdisk() is None
