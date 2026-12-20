@@ -212,22 +212,19 @@ def sha256_file(path):
 
 
 # ---------------- GPT 备份元数据 ----------------
-def _guid_is_valid(g):
-    """判断 GUID 是否为可用于校验的有效值。
+def guid_comparable(g):
+    """该磁盘 GUID 能否用于比对（而不是"是否有效"）。
 
-    空串，或全 0（"00000000-0000-0000-0000-000000000000"）都视为无效。MTK 设备的
-    GPT 磁盘 GUID 字段恒为全 0（实测），若当有效值去比对，会把原机备份误判成
-    "GUID 不一致" 而拒绝恢复。故全 0 和空串一样跳过 GUID 校验。
+    空串与全 0 都不能：MTK 设备的 GPT 磁盘 GUID 字段实测恒为 0，把它当有效值
+    去比对，会把原机备份误判成"GUID 不一致"而拒绝恢复。
+
+    "能不能比"和"比不比得上"必须分开——前者决定要不要让用户明确知情，
+    后者决定拒绝还是放行。全 0 只是无法校验，不是"不匹配"。
     """
     if not g:
         return False
-    return g.replace("-", "").replace(" ", "") != "" and \
-        set(g.replace("-", "").replace(" ", "")) != {"0"}
-
-
-def guid_is_valid(g):
-    """公开的 GUID 有效性判断（供恢复页判断是否需要强制校验）。"""
-    return _guid_is_valid(g)
+    compact = g.replace("-", "").replace(" ", "")
+    return compact != "" and set(compact) != {"0"}
 
 
 def disk_guid_from_pgpt(pgpt_path):
@@ -256,7 +253,7 @@ def disk_guid_from_pgpt(pgpt_path):
         d4 = raw[8:10][::-1].hex()
         d5 = raw[10:16].hex()
         guid = "%08x-%04x-%04x-%s-%s" % (d1, d2, d3, d4, d5)
-        return guid if _guid_is_valid(guid) else ""
+        return guid if guid_comparable(guid) else ""
     except Exception:
         return ""
 
@@ -706,7 +703,7 @@ def match_target(manifest, target):
             manifest.total_sectors != int(target["total_sectors"]):
         errors.append("磁盘容量不一致（备份 %d 扇区 / 设备 %d 扇区）"
                       % (manifest.total_sectors, int(target["total_sectors"])))
-    if _guid_is_valid(manifest.disk_guid) and _guid_is_valid(target.get("disk_guid", "")) and \
+    if guid_comparable(manifest.disk_guid) and guid_comparable(target.get("disk_guid", "")) and \
             manifest.disk_guid.upper() != str(target["disk_guid"]).upper():
         errors.append("磁盘 GUID 不一致（换卡/非原机，恢复会破坏数据）")
     if manifest.model and target.get("model") and \
@@ -716,3 +713,31 @@ def match_target(manifest, target):
             manifest.platform.upper() != str(target["platform"]).upper():
         errors.append("平台/芯片不一致")
     return errors
+
+
+def match_partition_offsets(manifest, partition_meta, sector_size):
+    """比对清单记录的起始扇区与设备当前分区表，返回不一致项的描述列表。
+
+    start_lba 不参与写入（恢复按分区名 w），所以它只是证据而不是拦截条件：
+    一致说明备份与这台设备是同一张表；不一致说明 GPT 被改过，或备份来自另一台
+    设备。这类情况不该静默通过，也不该直接拒绝（同机型换主板后重刷是合法场景），
+    交由调用方让用户明确知情后放行。
+    """
+    bad = []
+    try:
+        ss = int(sector_size or 0)
+    except (TypeError, ValueError):
+        return bad
+    if not ss:
+        return bad
+    for item in manifest.items:
+        if is_preloader_raw(item.name) or not item.start_lba:
+            continue
+        meta = (partition_meta or {}).get(item.name)
+        if not meta:
+            continue
+        cur = int(meta.get("offset") or 0) // ss
+        if cur != item.start_lba:
+            bad.append("「%s」备份起于扇区 %d，设备上是 %d"
+                       % (item.name, item.start_lba, cur))
+    return bad

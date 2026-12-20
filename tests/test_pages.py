@@ -104,3 +104,29 @@ def test_restore_warns_when_partition_absent_from_device(win, tmp_path, monkeypa
         _manifest_one("mystery", d / "mystery.bin", 100), str(d))
     assert errs == []
     assert warns and "跳过容量校验" in warns[0]
+
+
+# ---------------- 恢复前的布局一致性确认 ----------------
+# start_lba 不参与写入（按分区名 w），不一致只是证据：说明 GPT 被改过或备份
+# 来自另一台设备。既不静默通过，也不硬拒，要用户明确知情。
+
+def test_restore_asks_when_partition_offsets_differ(win, tmp_path, monkeypatch):
+    from ui import backup
+    page = win.tab_backup
+    monkeypatch.setattr(page, "_restore_dir", str(tmp_path), raising=False)
+    monkeypatch.setattr(page, "_manifest", backup.Manifest(
+        sector_size=512, total_sectors=0x80000,
+        items=[backup.BackupItem(name="boot_a", file="boot_a.bin",
+                                 start_lba=2048, size_bytes=0)]), raising=False)
+    win.device_meta.clear()
+    win.device_meta.update(sector_size=512, total_sectors=0x80000)
+    monkeypatch.setattr(win.tab_part, "meta", {"boot_a": {"offset": 8192 * 512}})
+    asked = []
+    monkeypatch.setattr(page, "_confirm_restore", lambda m, names: True)
+    import ui.pages.backup_page as bp
+    monkeypatch.setattr(bp, "confirm",
+                        lambda *a, **k: asked.append(a) or False)
+    page._restore_gpt_read(1)          # rc!=0：跳过读当前 GPT
+    assert asked, "start_lba 不一致时必须让用户确认"
+    assert "布局" in str(asked[0][1])
+    assert "已取消" in page.lbl_restore.text()

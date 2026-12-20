@@ -550,13 +550,36 @@ class BackupPage(QWidget):
             return
         if m.model and not target.get("model"):
             self.main.append_log("[恢复] 当前设备未提供 model，跳过机型校验\n")
-        if backup.guid_is_valid(m.disk_guid) and not cur_guid:
+        # 磁盘 GUID：MTK 上该字段实测恒为 0，"无法校验"是常态而不是异常，所以
+        # 双方都不可比时只记日志（不该每次恢复都弹框）。只有备份里有可比 GUID、
+        # 而设备侧拿不到时，才要求用户明确知情后放行。
+        if not backup.guid_comparable(m.disk_guid) \
+                and not backup.guid_comparable(cur_guid):
+            self.main.append_log(
+                "[恢复] 磁盘 GUID 双方均为 0（MTK 设备常态），本次无法校验是否原机；"
+                "请自行确认备份来自这台设备\n")
+        elif backup.guid_comparable(m.disk_guid) and not cur_guid:
             if not confirm(
                     self, "无法校验磁盘 GUID",
                     "备份记录了磁盘 GUID，但当前设备 GPT 读取失败，无法校验是否原机。\n"
                     "继续恢复可能把备份写到另一台设备，导致数据损坏。\n\n"
                     "确定仍要继续吗？",
                     yes="继续恢复", cancel="取消"):
+                self.lbl_restore.setText("已取消恢复")
+                return
+
+        # 布局一致性：start_lba 不参与写入（按分区名 w），只是证据。不一致说明
+        # 当前 GPT 被改过、或备份来自另一台设备——不静默通过，也不硬拒
+        # （同机型换主板后重刷是合法场景），让用户明确知情。
+        moved = backup.match_partition_offsets(
+            m, self.main.tab_part.meta, target.get("sector_size"))
+        if moved:
+            if not confirm(
+                    self, "备份布局与当前设备不一致",
+                    "以下分区的起始扇区与备份记录不符：\n%s\n\n"
+                    "这通常意味着当前 GPT 已被修改，或备份来自另一台设备。\n"
+                    "按分区名恢复仍会写入同名分区，但数据可能与设备布局不匹配。\n\n"
+                    "确定仍要继续吗？" % "\n".join(moved[:6])):
                 self.lbl_restore.setText("已取消恢复")
                 return
 

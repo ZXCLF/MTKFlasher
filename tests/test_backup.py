@@ -313,3 +313,54 @@ def test_safe_stem_blocks_traversal():
 def test_safe_filename_still_appends_bin():
     assert bk.safe_filename("boot_a") == "boot_a.bin"
     assert bk.safe_filename("a b") == "a_b.bin"
+
+
+# ---------------- 磁盘 GUID 可比较性 ----------------
+# MTK 设备磁盘 GUID 恒为 0。"能不能比"和"比不比得上"必须分开：前者决定要不要
+# 让用户明确知情，后者决定拒还是放。混成一条会把原机备份误判成"不匹配"。
+
+def test_guid_comparable_rejects_zero_and_empty():
+    assert bk.guid_comparable("00000000-0000-0000-0000-000000000000") is False
+    assert bk.guid_comparable("") is False
+    assert bk.guid_comparable(None) is False
+
+
+def test_guid_comparable_accepts_real_guid():
+    assert bk.guid_comparable("11111111-2222-3333-4444-555555555555") is True
+    assert bk.guid_comparable("00000000-0000-0000-0000-000000000001") is True
+
+
+# ---------------- 分区起始扇区一致性 ----------------
+
+def _manifest_offsets(items):
+    return bk.Manifest(items=[bk.BackupItem(name=n, file=n + ".bin",
+                                            start_lba=s, size_bytes=0)
+                              for n, s in items])
+
+
+def test_partition_offsets_match_is_silent():
+    m = _manifest_offsets([("boot_a", 2048), ("system", 4096)])
+    meta = {"boot_a": {"offset": 2048 * 512}, "system": {"offset": 4096 * 512}}
+    assert bk.match_partition_offsets(m, meta, 512) == []
+
+
+def test_partition_offsets_mismatch_is_reported():
+    m = _manifest_offsets([("boot_a", 2048)])
+    meta = {"boot_a": {"offset": 8192 * 512}}
+    bad = bk.match_partition_offsets(m, meta, 512)
+    assert len(bad) == 1 and "2048" in bad[0] and "8192" in bad[0]
+
+
+def test_partition_offsets_skips_absent_and_preloader_raw():
+    m = _manifest_offsets([("boot_a", 2048)])
+    # 设备表里没有这个分区（GPT 已重建）：无从比较，不算不一致
+    assert bk.match_partition_offsets(m, {}, 512) == []
+    # preloader 引导区项不是 GPT 分区，没有起始扇区可比
+    m2 = bk.Manifest(items=[bk.BackupItem(name="preloader_raw_boot1",
+                                          file="p.bin", start_lba=0)])
+    assert bk.match_partition_offsets(m2, {"preloader_raw_boot1": {"offset": 0}}, 512) == []
+
+
+def test_partition_offsets_without_sector_size_is_silent():
+    m = _manifest_offsets([("boot_a", 2048)])
+    assert bk.match_partition_offsets(m, {"boot_a": {"offset": 0}}, 0) == []

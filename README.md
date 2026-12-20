@@ -28,7 +28,7 @@
 - **一站式，不拼工具**：分区读写、备份恢复、GPT 重建、scatter/payload 刷写、super.img 重组、exploit 救砖——过去要分别用 mtkclient 命令行、payload-dumper、mtk-gpt-tool、oplus_super_packer 等多个工具完成的活，现在一个界面全部打通。
 - **外部工具已内置**：`payload_dumper`、`oplus_super_packer`（含 lpmake 等 partition tools）、GPT 生成器都 vendored 进项目，装好就能用，不必自己找版本、配环境、敲命令。
 - **把多步手工流程自动化**：备份自动按"基带 / 引导链 / 一机一码"分组并生成含 SHA256 的还原点；GPT 重建自动从 scatter 算布局、还能 Patch 保留原 GUID；super 重组自动解析 `super_def.json`、处理 Virtual A/B——原本要手算偏移、手动排序的步骤都替你做掉。
-- **安全护栏**：危险分区默认不勾、擦除 / crash / 写入二次确认、恢复前校验 manifest / SHA256 / 容量 / GUID，任一不符直接拒绝。
+- **安全护栏**：危险分区默认不勾（含 `nvram` / `persist` / `seccfg` 这类一机一码分区，单独写或擦都会弹危险确认）、擦除 / crash / 写入二次确认、镜像超过目标分区容量直接拒绝、恢复前校验 manifest / SHA256 / 大小 / 扇区 / 整盘容量 / 机型平台，不符即拒绝；磁盘 GUID 与分区起始扇区在 MTK 上常不可比或已变动，这类情况无法自动判定，会要求明确确认后才放行。
 
 ## 功能与界面
 
@@ -40,7 +40,7 @@
 
 ### 备份 / 恢复
 
-关键分区 + GPT + preloader 引导区备份，按"基带 / 引导链 / 一机一码"语义分组勾选，生成含每分区 SHA256 的 `manifest.json`。恢复前校验 manifest / SHA256 / 扇区 / 容量 / GUID，任一不符直接拒绝。
+关键分区 + GPT + preloader 引导区备份，按"基带 / 引导链 / 一机一码"语义分组勾选，生成含每分区 SHA256 的 `manifest.json`。恢复前校验 manifest / SHA256 / 大小 / 扇区 / 整盘容量 / 机型平台，任一不符直接拒绝；镜像大于设备分区容量同样拒绝（否则引擎会静默截断）。磁盘 GUID（MTK 上实测恒为 0）与分区起始扇区不一致时无法自动判定是否原机，会要求明确确认后放行。
 
 ![备份恢复页：按基带/引导链/一机一码分组勾选，含每分区 SHA256](assets/backup.png)
 
