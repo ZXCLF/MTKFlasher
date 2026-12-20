@@ -42,6 +42,7 @@ from .pages.backup_page import BackupPage
 from .pages.super_page import SuperPage
 from .pages.flash_page import FlashPage
 from .pages.payload_page import PayloadPage
+from .pages.lk_page import LkPage
 
 
 def _status_dot(color):
@@ -389,6 +390,8 @@ class MainWindow(FluentWindow):
         self._add_page(self.tab_flash, FluentIcon.APPLICATION, "scatter/payload 刷写")
         self.tab_payload = PayloadPage(self)
         self._add_page(self.tab_payload, FluentIcon.DOWNLOAD, "payload 解包")
+        self.tab_lk = LkPage(self)
+        self._add_page(self.tab_lk, FluentIcon.CODE, "LK 修补")
 
         # ---- 布局手术：右侧区 = [状态条, 分屏(页面区 | 日志面板)]。
         #      概览/连接设置已移入"设备连接"页，常驻区只剩纤细状态条。
@@ -529,7 +532,7 @@ class MainWindow(FluentWindow):
         self.btn_refresh.setEnabled("refresh" in allowed)
         for page in (self.tab_part, self.tab_tools, self.tab_gpt,
                      self.tab_backup, self.tab_super, self.tab_flash,
-                     self.tab_payload):
+                     self.tab_payload, self.tab_lk):
             page.set_enabled(allowed)
 
     # ---------------- 动作
@@ -790,6 +793,7 @@ class MainWindow(FluentWindow):
         # PySide6 会直接 abort，并可能遗留 lpmake/python 子进程。
         pages = [p for p in (getattr(self, "tab_super", None),
                              getattr(self, "tab_payload", None),
+                             getattr(self, "tab_lk", None),
                              getattr(self, "tab_flash", None)) if p is not None]
         srv = getattr(self, "_srv_session", None)
         page_busy = any(p.is_busy() for p in pages)

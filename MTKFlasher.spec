@@ -54,6 +54,7 @@ hiddenimports = []
 # helper 包的子模块（动态 import / 子进程脚本，PyInstaller 静态分析可能漏）
 hiddenimports += collect_submodules("payload_dumper")
 hiddenimports += collect_submodules("mtk_gpt")
+hiddenimports += collect_submodules("lk_patch")
 hiddenimports += collect_submodules("mtkclient")
 # GUI 侧动态 import
 hiddenimports += ["mtk"]
