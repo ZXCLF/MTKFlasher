@@ -17,10 +17,9 @@ from mtk_gpt.scatter import (
     resolve_layout,
 )
 
-PKG = os.environ.get(
-    "MTKFLASHER_PKG",
-    "/home/zxclf/Downloads/ColorOS PLC110_16.0.8.300(CN01)/PLC110domestic_11_16.0.1",
-)
+# 指向一份含 IMAGES/<scatter>.xml 的真实固件包；未设置时相关用例跳过。
+# 不写死任何本机路径，否则 clone 下来的人永远看到"跳过"却不知为何。
+PKG = os.environ.get("MTKFLASHER_PKG", "")
 REAL_SCATTER = os.path.join(PKG, "IMAGES", "MT6991_24813_Android_scatter.xml")
 
 needs_pkg = pytest.mark.skipif(
@@ -71,7 +70,7 @@ def test_resolve_reserved_from_end_placed_at_tail():
     r = resolve_layout([_sp("seccfg", 0xFFFF0000, 0x100000)], disk, 512)
     total_lba = disk // 512
     assert r[0].last_lba == total_lba - 1        # 紧贴盘尾（未扣 sgpt，sgpt_size=0）
-    assert r[0].first_lba == total_lba - 1 - 2048 + 1 - 1 or r[0].first_lba < r[0].last_lba
+    assert r[0].first_lba == total_lba - 2048
 
 
 def test_resolve_reserved_from_end_closest_to_end_first():
@@ -164,7 +163,10 @@ def test_parse_real_scatter_filters_storage():
     # UFS scatter 里 preloader_a 是 EMMC_BOOT1 区；用 emmc 过滤应得到不同结果
     ufs = parse_scatter(REAL_SCATTER, "ufs")
     emmc = parse_scatter(REAL_SCATTER, "emmc")
-    assert ufs != emmc or len(ufs) != len(emmc) or ufs == emmc  # 两种 storage 均可解析
+    # 过滤必须真的按 storage 生效：两种都能解析，且各自只含本 storage 的条目
+    assert ufs and emmc
+    assert all(p.storage == "HW_STORAGE_UFS" for p in ufs)
+    assert all(p.storage == "HW_STORAGE_EMMC" for p in emmc)
 
 
 def test_parse_scatter_missing_pgpt_raises(tmp_path):

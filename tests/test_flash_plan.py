@@ -43,6 +43,18 @@ def test_build_plan_skips_non_download_partitions(tmp_path):
     assert "seccfg" not in names, "is_download=false 的分区必须跳过"
 
 
+def _flash_package(tmp_path):
+    """scatter_flash.xml 版的固件包：含 boot 硬件区 preloader 与 userdata。"""
+    images = tmp_path / "IMAGES"
+    images.mkdir()
+    shutil.copy(os.path.join(FIXTURES, "scatter_flash.xml"),
+                images / "scatter.xml")
+    (images / "preloader.bin").write_bytes(b"x" * 0x1000)
+    (images / "boot.img").write_bytes(b"x" * 0x2000)
+    (images / "userdata.img").write_bytes(b"x" * 0x1000)
+    return str(tmp_path)
+
+
 def test_preflight_uses_expanded_raw_size(tmp_path):
     """尺寸校验必须针对展开后的 raw，而不是 sparse 原文件。
 
@@ -306,3 +318,27 @@ def test_build_commands_named_args_are_str(tmp_path):
     args, _label = fp.build_commands([it])[0]
     assert args == ["w", "boot", str(img)]
     assert all(isinstance(a, str) for a in args), args
+
+
+# ---------------- 以下两条用合成固件包，不依赖真机包 ----------------
+
+def test_dangerous_partitions_not_selected(tmp_path):
+    """userdata 进得了清单，但必须默认不勾：刷它等同恢复出厂。"""
+    items, _ = fp.build_plan(_flash_package(tmp_path), storage="ufs")
+    ud = next(i for i in items if i.name == "userdata")
+    assert ud.danger, "userdata 必须带危险原因"
+    assert ud.selected is False, "危险分区不能默认勾选"
+
+
+def test_preloader_items_carry_parttype(tmp_path):
+    """boot 硬件区的 preloader 必须带 --parttype，且默认不勾（刷错槽 = 硬砖）。"""
+    items, _ = fp.build_plan(_flash_package(tmp_path), storage="ufs")
+    pre = next(i for i in items if i.name == "preloader")
+    assert pre.parttype == "boot1"
+    assert pre.selected is False
+    pre.selected = True                       # 用户显式勾选后才生成命令
+    steps = fp.build_commands([pre])
+    assert len(steps) == 1
+    args, _label = steps[0]
+    assert args[:2] == ["wo", "0x0"]          # 走裸写，不按名 w
+    assert "--parttype" in args and "boot1" in args

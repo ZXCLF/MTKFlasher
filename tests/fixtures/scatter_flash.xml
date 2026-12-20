@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  刷写计划用的最小 MTK scatter 夹具（UFS）：在 scatter_min.xml 之外补上两类
+  build_plan 必须特殊处理的分区，让相关断言不依赖真机固件包。
+
+  preloader：在 UFS_LU0（boot 硬件区），is_download=true。build_plan 必须
+    给它带上 parttype boot1 且默认不勾（刷错槽 = 硬砖）。
+  userdata：在 UFS_LU2，is_download=true。它进得了清单，但必须默认不勾
+    （刷了等同恢复出厂）。
+-->
+<scatter>
+  <partition_index name="SYS0">
+    <partition_name>pgpt</partition_name>
+    <file_name>NONE</file_name>
+    <is_download>false</is_download>
+    <type>SV5</type>
+    <linear_start_addr>0x0</linear_start_addr>
+    <physical_start_addr>0x0</physical_start_addr>
+    <partition_size>0x8000</partition_size>
+    <region>UFS_LU2</region>
+    <storage>HW_STORAGE_UFS</storage>
+    <operation_type>INVISIBLE</operation_type>
+    <is_reserved>false</is_reserved>
+  </partition_index>
+  <partition_index name="SYS1">
+    <partition_name>sgpt</partition_name>
+    <file_name>NONE</file_name>
+    <is_download>false</is_download>
+    <type>SV5</type>
+    <linear_start_addr>0xFFFF0000</linear_start_addr>
+    <physical_start_addr>0xFFFF0000</physical_start_addr>
+    <partition_size>0x8000</partition_size>
+    <region>UFS_LU2</region>
+    <storage>HW_STORAGE_UFS</storage>
+    <operation_type>INVISIBLE</operation_type>
+    <is_reserved>false</is_reserved>
+  </partition_index>
+  <partition_index name="SYS2">
+    <partition_name>preloader</partition_name>
+    <file_name>preloader.bin</file_name>
+    <is_download>true</is_download>
+    <type>SV5</type>
+    <linear_start_addr>0x0</linear_start_addr>
+    <physical_start_addr>0x0</physical_start_addr>
+    <partition_size>0x400000</partition_size>
+    <region>UFS_LU0</region>
+    <storage>HW_STORAGE_UFS</storage>
+    <operation_type>BOOTLOADER</operation_type>
+    <is_reserved>false</is_reserved>
+  </partition_index>
+  <partition_index name="SYS3">
+    <partition_name>boot</partition_name>
+    <file_name>boot.img</file_name>
+    <is_download>true</is_download>
+    <type>SV5</type>
+    <linear_start_addr>0x100000</linear_start_addr>
+    <physical_start_addr>0x100000</physical_start_addr>
+    <partition_size>0x2000000</partition_size>
+    <region>UFS_LU2</region>
+    <storage>HW_STORAGE_UFS</storage>
+    <operation_type>UPDATE</operation_type>
+    <is_reserved>false</is_reserved>
+  </partition_index>
+  <partition_index name="SYS4">
+    <partition_name>userdata</partition_name>
+    <file_name>userdata.img</file_name>
+    <is_download>true</is_download>
+    <type>SV5</type>
+    <linear_start_addr>0x2100000</linear_start_addr>
+    <physical_start_addr>0x2100000</physical_start_addr>
+    <partition_size>0x1000000</partition_size>
+    <region>UFS_LU2</region>
+    <storage>HW_STORAGE_UFS</storage>
+    <operation_type>UPDATE</operation_type>
+    <is_reserved>false</is_reserved>
+  </partition_index>
+</scatter>
