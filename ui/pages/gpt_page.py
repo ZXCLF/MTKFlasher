@@ -54,7 +54,7 @@ def _detect_storage_from_log(text):
 def _validate_pgpt_entries(entries, total_lba):
     """校验从 PGPT.img 读出的分区条目，返回错误字符串列表（空 = 通过）。
 
-    与 mtk_gpt.scatter._validate_layout 同一套不变量（负 LBA / 零长度 / 重叠 /
+    与 mtk_gpt.scatter.validate_layout 同一套不变量（负 LBA / 零长度 / 重叠 /
     越界），但作用于「已有 PGPT.img」文件里读出的条目——这些条目不经过
     resolve_layout，是用户从别处拿来的镜像，几何完全固化在文件里，刷错就是
     不可逆的分区表损坏。
@@ -507,10 +507,10 @@ class GptPage(QWidget):
                                     % storage)
                 return
             resolved = resolve_layout(ents, disk_bytes, sector)
-            # 必须带上 scatter 自己的 pgpt/sgpt 区域大小：assemble_images 用它
-            # 算备份 GPT 的 entries_lba。不传时按默认 entries_sectors+1，而
-            # _sgpt_step 按镜像实际大小写到盘尾，两者在 512B 扇区下差 31 个
-            # 扇区、4K 下差 3 个，备份 GPT 表项会落在头部指向的位置之外。
+            # 带上 scatter 自己的 pgpt/sgpt 区域大小：它决定 first_usable 和
+            # 备份 GPT 的 entries_lba，必须与真机布局一致。不传也能生成自洽的
+            # 镜像（尺寸按 GPT 自身开销推导），但那样 first_usable 与设备实际
+            # 布局不同，写进设备会错位。
             pgpt_lba, sgpt_lba = get_reserved_region_sizes(ents, sector)
             pgpt, sgpt = generate_gpt_images(
                 resolved, disk_bytes, sector,

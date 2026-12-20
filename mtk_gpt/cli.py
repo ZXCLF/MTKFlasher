@@ -31,7 +31,8 @@ import struct
 import sys
 from pathlib import Path
 
-from mtk_gpt.scatter import parse_scatter, resolve_layout, get_reserved_region_sizes, to_scatter
+from mtk_gpt.scatter import (parse_scatter, resolve_layout, validate_layout,
+                              get_reserved_region_sizes, to_scatter)
 from mtk_gpt.gpt import (generate_gpt_images, assemble_images,
                           read_existing_entries, build_entries_table,
                           ENTRY_SIZE, ResolvedPartition)
@@ -111,6 +112,10 @@ def _resolve_from_source(args):
     """Return (resolved, pgpt_lba, sgpt_lba) from scatter or partition table."""
     if args.partitions:
         resolved = parse_partition_table(args.partitions)
+        # --partitions 不走 resolve_layout，必须在这里补同一套布局不变量：
+        # 否则重叠/越界的条目会原样打包进镜像，而 CRC 仍然合法，镜像看起来正常。
+        if args.disk_size:
+            validate_layout(resolved, parse_size(args.disk_size) // _sector_size(args))
         return resolved, None, None
     else:
         partitions = parse_scatter(args.scatter, args.storage)
@@ -122,6 +127,13 @@ def _resolve_from_source(args):
 
 
 def _apply_exclusions(resolved, exclude_str, disk_bytes, sector_size):
+    """Park the named partitions past the end of the disk.
+
+    这是"停用分区"的实现方式：条目仍留在表里（名字还在），但 first_lba 被挪到
+    磁盘容量之外，任何按表寻址的读取都会失败，等价于把该分区关掉。自检脚本
+    依赖这条契约（first_lba >= total_lba 即 DISABLED），gpt.assemble_images 的
+    几何校验也据此对这类条目放行。
+    """
     if not exclude_str:
         return
     total_lba = disk_bytes // sector_size
@@ -169,10 +181,12 @@ def cmd_patch(args):
     name_to_existing_guid = {name: g for name, (g, _f, _l) in existing.items()}
 
     entries = bytearray(build_entries_table(resolved, num_entries))
+    preserved = 0
     for i, r in enumerate(resolved):
         if r.name in name_to_existing_guid:
             off = i * ENTRY_SIZE + 16
             entries[off:off + 16] = name_to_existing_guid[r.name]
+            preserved += 1
 
     existing_disk_guid = existing_hdr[56:72]
 
@@ -186,7 +200,7 @@ def cmd_patch(args):
     (out_dir / "PGPT.img").write_bytes(pgpt)
     (out_dir / "SGPT.img").write_bytes(sgpt)
     print(f"Patched layout written to {out_dir}/PGPT.img and SGPT.img")
-    print(f"Preserved unique GUIDs for {len(name_to_existing_guid)} existing partitions")
+    print(f"Preserved unique GUIDs for {preserved} of {len(resolved)} partitions")
     print_layout(resolved, sector_size)
 
 
@@ -407,7 +421,7 @@ def load_config(config_path: str | None) -> dict[str, object]:
 
 _CMD_REQUIRED_ARGS: dict[str, list[str]] = {
     "generate": ["disk_size"],
-    "patch": ["pgpt", "sgpt", "disk_size"],
+    "patch": ["pgpt", "disk_size"],
     "inspect": ["pgpt"],
     "to-scatter": ["scatter", "pgpt"],
 }
@@ -448,7 +462,8 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     p.add_argument("--partitions", help="Path to partition table text file (name first_lba last_lba per line)")
     p.add_argument("--storage", choices=["emmc", "ufs"], default="ufs")
     p.add_argument("--pgpt", help="Path to existing PGPT.img to patch")
-    p.add_argument("--sgpt", help="Path to existing SGPT.img to patch")
+    p.add_argument("--sgpt", help="Accepted for compatibility; SGPT is rebuilt from the "
+                                    "patched layout, the old file is not read")
     p.add_argument("--disk-size", help="Disk size, e.g. 512GB, 476GiB, or raw bytes")
     p.add_argument("--sector-size", type=int, default=None)
     p.add_argument("--num-entries", type=int, default=None)

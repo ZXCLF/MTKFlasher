@@ -93,15 +93,41 @@ def test_entry_slots_overflow_raises():
 
 
 def test_sgpt_rejects_entries_too_big_for_header_slot():
-    # 备份 GPT 的表项必须紧贴在盘尾头之前（header_slot = 块大小 - 扇区）。
+    # 备份 GPT 的表项必须紧贴在盘尾头之前（header_slot = 镜像尺寸 - 扇区）。
     # 表项字节数超过该槽位时，旧实现用 sgpt[:header_slot] 静默截断：生成的
     # SGPT 表项只剩一半，而头里的 entries CRC 指向被截断的数据，读回即
     # "No 'EFI PART' signature"。必须拒绝而不是产出坏镜像。
+    #
+    # 默认尺寸按保留区推导，表项正好占满保留区；这里把 scatter 的 sgpt 区
+    # 设得装不下表项，走的是同一个拒绝分支。
     parts = [ResolvedPartition(name="p%03d" % i, first_lba=0x1000 + i * 8,
                                last_lba=0x1000 + i * 8 + 3, guid_index=i)
              for i in range(512)]
     with pytest.raises(ValueError, match="does not fit"):
-        gpt.generate_gpt_images(parts, DISK, 4096, num_entries=512)
+        gpt.generate_gpt_images(parts, DISK, 4096, num_entries=512,
+                                pgpt_region_lba=64, sgpt_region_lba=10)
+
+
+def test_explicit_image_size_too_small_for_entries_is_rejected():
+    # 显式指定 image_block_bytes 时不再按保留区推导：装不下表项必须拒绝，
+    # 不能产出比保留区还大的镜像（刷写会覆盖第一个分区）。
+    parts = [ResolvedPartition(name="p%03d" % i, first_lba=0x1000 + i * 8,
+                               last_lba=0x1000 + i * 8 + 3, guid_index=i)
+             for i in range(512)]
+    with pytest.raises(ValueError, match="超过可用镜像尺寸"):
+        gpt.generate_gpt_images(parts, DISK, 4096, num_entries=512,
+                                image_block_bytes=0x8000)
+
+
+def test_large_entries_table_fits_default_sized_images():
+    # 512 个表项 = 16 扇区(4096B)。默认按保留区推导尺寸后，主/备镜像都装得下，
+    # 表项不再被截断：备份头正好落在盘尾前一个扇区。
+    parts = [ResolvedPartition(name="p%03d" % i, first_lba=0x1000 + i * 8,
+                               last_lba=0x1000 + i * 8 + 3, guid_index=i)
+             for i in range(512)]
+    pgpt, sgpt = gpt.generate_gpt_images(parts, DISK, 4096, num_entries=512)
+    assert len(sgpt) == 17 * 4096          # 16 扇区表项 + 1 扇区备份头
+    assert sgpt[-4096:-4096 + 8] == gpt.GPT_SIGNATURE
 
 
 # ---------------- read_existing_entries round-trip ----------------

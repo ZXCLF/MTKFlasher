@@ -184,11 +184,11 @@ def resolve_layout(partitions: list[ScatterPartition], disk_size_bytes: int,
 
     resolved.sort(key=lambda r: r.first_lba)
 
-    _validate_layout(resolved, total_lba)
+    validate_layout(resolved, total_lba)
     return resolved
 
 
-def _validate_layout(resolved: list[ResolvedPartition], total_lba: int) -> None:
+def validate_layout(resolved: list[ResolvedPartition], total_lba: int) -> None:
     """Raise ValueError if the resolved layout violates a GPT safety invariant.
 
     Called by resolve_layout() before returning. Four checks, in order of

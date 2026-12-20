@@ -92,12 +92,77 @@ def make_disk_guid(existing: bytes | None) -> bytes:
     return uuid.uuid4().bytes_le
 
 
+def _iter_entries(entries_bytes: bytes, num_entries: int):
+    """Yield (name, first_lba, last_lba) for every non-empty entry slot."""
+    for i in range(num_entries):
+        off = i * ENTRY_SIZE
+        e = entries_bytes[off:off + ENTRY_SIZE]
+        if len(e) < ENTRY_SIZE or e[0:16] == b"\x00" * 16:
+            continue
+        first_lba, last_lba = struct.unpack_from("<QQ", e, 32)
+        name = e[56:56 + 72].decode("utf-16-le").rstrip("\x00")
+        yield name, first_lba, last_lba
+
+
+def _validate_geometry(entries_bytes: bytes, num_entries: int, entries_sectors: int,
+                       sector_size: int, total_lba: int, first_usable: int, last_usable: int,
+                       pgpt_image_bytes: int, sgpt_image_bytes: int,
+                       pgpt_region_lba: int | None, sgpt_region_lba: int | None) -> None:
+    """Reject layouts that are CRC-valid but unusable on a device.
+
+    CRC 自洽只说明镜像结构完整，不说明它描述了一张合理的表。表项压进保留区、
+    分区越出 last_usable、备份表项的 entries_lba 指不到它真正落盘的位置，都会
+    让设备读到一张错表，而镜像本身看起来完全正常——这是最难排查的一类故障。
+    """
+    if last_usable < first_usable:
+        raise ValueError(
+            "磁盘容量不足以容纳 GPT 自身（first_usable=%d > last_usable=%d）："
+            "请确认「磁盘容量」填的是整机实际容量，或减少分区表项数。"
+            % (first_usable, last_usable))
+    if first_usable < 2 + entries_sectors:
+        raise ValueError(
+            "pgpt 保留区（%d 扇区）容不下 %d 个表项（%d 扇区）："
+            "表项会压进第一个可用扇区。请把 scatter 里 pgpt 的大小改大，"
+            "或减少 num_entries。"
+            % (first_usable, num_entries, entries_sectors))
+    for name, first, last in _iter_entries(entries_bytes, num_entries):
+        # --exclude 的实现是"把分区挪到盘尾之外"（见 cli._apply_exclusions），
+        # 让分区在表里存在但不可寻址，以此停用。这是刻意行为，不按越界处理。
+        if first >= total_lba:
+            continue
+        if last < first:
+            raise ValueError("分区 %s 长度为零或负（first=%d, last=%d）"
+                             % (name, first, last))
+        if first < first_usable or last > last_usable:
+            raise ValueError(
+                "分区 %s（LBA %d..%d）落在可用区间 %d..%d 之外："
+                "写入后设备会读到越界表项，可能覆盖 GPT 保留区或相邻分区。"
+                % (name, first, last, first_usable, last_usable))
+    if pgpt_region_lba is not None and pgpt_image_bytes > pgpt_region_lba * sector_size:
+        raise ValueError(
+            "PGPT 镜像（%d 字节）超过 scatter 的 pgpt 区（%d 字节）："
+            "刷写会覆盖第一个分区。请把 scatter 的 pgpt 区改大，或减少 num_entries。"
+            % (pgpt_image_bytes, pgpt_region_lba * sector_size))
+    if sgpt_region_lba is not None and sgpt_image_bytes != sgpt_region_lba * sector_size:
+        raise ValueError(
+            "SGPT 镜像（%d 字节）与 scatter 的 sgpt 区（%d 字节）不一致："
+            "备份头里的 entries_lba 会指不到表项真正落盘的位置，备份 GPT 变成坏表。"
+            % (sgpt_image_bytes, sgpt_region_lba * sector_size))
+
+
 def assemble_images(entries_bytes: bytes, disk_size_bytes: int, sector_size: int,
                      num_entries: int = NUM_ENTRIES_DEFAULT,
-                     disk_guid: bytes | None = None, image_block_bytes: int = 0x8000,
+                     disk_guid: bytes | None = None, image_block_bytes: int | None = None,
                      pgpt_region_lba: int | None = None, sgpt_region_lba: int | None = None,
                      first_usable_override: int | None = None):
-    """Build (pgpt_bytes, sgpt_bytes) from an already-constructed entries table."""
+    """Build (pgpt_bytes, sgpt_bytes) from an already-constructed entries table.
+
+    image_block_bytes — 两个镜像的尺寸。None（默认）表示按各自的保留区推导：
+    主表镜像 = pgpt 区，备份镜像 = sgpt 区。备份头必须正好落在保留区最后一个
+    扇区，否则头里的 entries_lba 指不到表项真正落盘的位置（表项在镜像偏移 0）。
+    旧实现固定 0x8000，在保留区不是 0x8000 时产出"CRC 合法但表项错位"的 SGPT。
+    显式传入时保持原样，由 _validate_geometry 检查与保留区是否一致。
+    """
     total_lba = disk_size_bytes // sector_size
     entries_sectors = -(-(num_entries * ENTRY_SIZE) // sector_size)
 
@@ -108,6 +173,17 @@ def assemble_images(entries_bytes: bytes, disk_size_bytes: int, sector_size: int
     back_reserved = sgpt_region_lba if sgpt_region_lba is not None else (entries_sectors + 1)
     first_usable = first_usable_override if first_usable_override is not None else front_reserved
     last_usable = alt_lba - back_reserved + 1 - 1
+
+    if image_block_bytes is None:
+        pgpt_image_bytes = front_reserved * sector_size
+        sgpt_image_bytes = back_reserved * sector_size
+    else:
+        pgpt_image_bytes = sgpt_image_bytes = image_block_bytes
+
+    _validate_geometry(entries_bytes, num_entries, entries_sectors, sector_size,
+                       total_lba, first_usable, last_usable,
+                       pgpt_image_bytes, sgpt_image_bytes,
+                       pgpt_region_lba, sgpt_region_lba)
 
     entries_crc = zlib.crc32(entries_bytes) & 0xFFFFFFFF
     guid = make_disk_guid(disk_guid)
@@ -126,11 +202,13 @@ def assemble_images(entries_bytes: bytes, disk_size_bytes: int, sector_size: int
     mbr = build_protective_mbr(total_lba, sector_size)
 
     pgpt = bytearray(mbr + primary_header + entries_bytes)
-    if len(pgpt) < image_block_bytes:
-        pgpt.extend(b"\x00" * (image_block_bytes - len(pgpt)))
+    if len(pgpt) > pgpt_image_bytes:
+        raise ValueError("PGPT 镜像（%d 字节）超过可用镜像尺寸（%d 字节）"
+                         % (len(pgpt), pgpt_image_bytes))
+    pgpt.extend(b"\x00" * (pgpt_image_bytes - len(pgpt)))
 
     sgpt = bytearray(entries_bytes)
-    header_slot = image_block_bytes - sector_size
+    header_slot = sgpt_image_bytes - sector_size
     if len(sgpt) > header_slot:
         # 备份 GPT 的表项必须紧贴在盘尾头之前。表项放不下时旧实现用
         # sgpt[:header_slot] 静默截断，产出「表项被砍掉一半、头里的 entries CRC
@@ -140,16 +218,15 @@ def assemble_images(entries_bytes: bytes, disk_size_bytes: int, sector_size: int
             "offset %d; raise image_block_bytes" % (len(entries_bytes), header_slot))
     if len(sgpt) < header_slot:
         sgpt.extend(b"\x00" * (header_slot - len(sgpt)))
+    # 表项在前、备份头紧贴保留区最后一个扇区：结果长度恒为 sgpt_image_bytes。
     sgpt = sgpt[:header_slot] + bytearray(backup_header)
-    if len(sgpt) < image_block_bytes:
-        sgpt.extend(b"\x00" * (image_block_bytes - len(sgpt)))
 
     return bytes(pgpt), bytes(sgpt)
 
 
 def generate_gpt_images(resolved: list[ResolvedPartition], disk_size_bytes: int,
                          sector_size: int, num_entries: int = NUM_ENTRIES_DEFAULT,
-                         disk_guid: bytes | None = None, image_block_bytes: int = 0x8000,
+                         disk_guid: bytes | None = None, image_block_bytes: int | None = None,
                          pgpt_region_lba: int | None = None, sgpt_region_lba: int | None = None,
                          first_usable_override: int | None = None):
     """Build a fresh entries table (new GUIDs) and assemble PGPT/SGPT from it."""
