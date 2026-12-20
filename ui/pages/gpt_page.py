@@ -12,6 +12,7 @@
 """
 import os
 import re
+import struct
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -83,7 +84,6 @@ def _validate_pgpt_image(pgpt_path, sector):
 
     读取/签名失败抛异常由调用方处理；校验失败返回非空错误列表。
     """
-    import struct
     from mtk_gpt import read_existing_entries
     existing, hdr = read_existing_entries(pgpt_path, sector)
     total_lba = struct.unpack_from("<Q", hdr, 32)[0] + 1
@@ -276,13 +276,11 @@ class GptPage(QWidget):
         sector = self._sector
         try:
             from mtk_gpt import read_existing_entries
-            import struct
             existing, hdr = read_existing_entries(pgpt, sector)
         except Exception as e:
             notify_error(self, "分析失败", "读取 PGPT.img 出错：%s" % e)
             return
-        import struct as _s
-        total_lba = _s.unpack_from("<Q", hdr, 32)[0] + 1
+        total_lba = struct.unpack_from("<Q", hdr, 32)[0] + 1
         self.table.setRowCount(0)
         for name, (guid, first, last) in sorted(existing.items(),
                                                 key=lambda kv: kv[1][1]):
@@ -365,7 +363,6 @@ class GptPage(QWidget):
 
         self._resolved = resolved
         self._sector = sector
-        self._disk_total = disk_bytes
         self._fill_table(resolved, sector)
         self.lbl_pgpt.setText("Patch 完成：保留 %d 个原 GUID → %s"
                               % (preserved, self._gpt_dir))
@@ -533,7 +530,6 @@ class GptPage(QWidget):
 
         self._resolved = resolved
         self._sector = sector
-        self._disk_total = disk_bytes
         self._fill_table(resolved, sector)
         self.lbl_gen.setText("已生成 %d 个分区 → %s" % (len(resolved), self._gpt_dir))
         self.lbl_flash.setText("镜像就绪，可刷写（当前模式：%s）"

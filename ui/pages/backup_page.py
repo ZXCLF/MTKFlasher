@@ -46,7 +46,6 @@ class BackupPage(QWidget):
         self.main = main
         self._rows = []          # [{name, size, group, start_lba}]
         self._manifest = None
-        self._backup_dir = ""
         self._gpt_info = None    # load_gpt_backup() 校验通过的元数据
         self._populating = False  # 填充表格时屏蔽 itemChanged，避免误触发计数
         self._build()
@@ -475,7 +474,6 @@ class BackupPage(QWidget):
                                  "备份文件校验失败：\n" + "\n".join(errs[:8]))
             return
         self._manifest = m
-        self._backup_dir = d
         gpt_dir = os.path.join(d, "gpt")
         if os.path.isfile(os.path.join(gpt_dir, "gpt.json")):
             try:

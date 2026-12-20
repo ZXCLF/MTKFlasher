@@ -177,7 +177,6 @@ class SuperPage(QWidget):
         self._pack_cwd = None     # 合成子进程的工作目录（工具在 cwd 建 .temp）
         self._closing = False
         self._super_img = ""      # 最近一次合成/检测到的可用 super.img
-        self._def_info = None     # 解析出的 super_def 摘要
         self._allowed = ""        # 最近一次 set_enabled 收到的权限集（判断可写）
         self._busy = False        # 是否正在合成
         self._build()
@@ -387,7 +386,6 @@ class SuperPage(QWidget):
         except Exception as e:
             notify_error(self, "解析失败", "读取 super_def 出错：%s" % e)
             return
-        self._def_info = sd
         dev = sd.get("super_device", {})
         parts = sd.get("partitions", [])
         a_cnt = sum(1 for p in parts if p.get("group_name", "").endswith("_a"))

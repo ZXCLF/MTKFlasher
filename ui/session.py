@@ -45,7 +45,6 @@ RE_PART = re.compile(r"^([^\s:]+):?\s+Offset 0x([0-9A-Fa-f]+),\s+Length 0x([0-9A
                      r"(?:,\s+Type (.+?))?\s*$")
 
 # ---------------- 进度 / 结果 ----------------
-RE_PCT = re.compile(r"(\d{1,3})\.\d\s*%")
 RE_DUMP = re.compile(r"Dumped sector (\d+) with sector count (\d+) as (.+?)\.")
 RE_SAVED = re.compile(r"Successfully (?:saved|wrote|wrote to)")
 RE_HANDSHAKE_FAIL = re.compile(r"Handshake failed")
@@ -200,7 +199,7 @@ class Session(object):
             try:
                 pct = int(mp.group(1))
                 low = s.lower()
-                # RE_PCT 已保证行里有 "N.N%"，这里再要求传输类关键字，
+                # PCT_RE 已保证行里有 "N.N%"，这里再要求传输类关键字，
                 # 避免 "Battery 42.5%" 之类无关百分比驱动进度条。
                 if any(k in low for k in ("upload", "stage 2", "dump", "writ",
                                           "read", "eras", "wrot")):
