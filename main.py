@@ -8,10 +8,21 @@
 """
 import os
 import random
+import subprocess
 import sys
 
 # 拒绝 UAC 提权后置 True，待主窗口起来在界面提示
 _ADMIN_DECLINED = False
+
+
+def _quote_windows_args(params):
+    """把参数列表拼成 Windows 命令行字符串（供 ShellExecuteW）。
+
+    裸拼 '"%s"' 会坏两种情况：参数内部的引号、以及以反斜杠结尾的路径
+    （如 C:\\Program Files\\）——尾随反斜杠会把结束引号转义掉，后面的参数
+    被吞进同一个参数。list2cmdline 用的正是 MS C 运行库的规则。
+    """
+    return subprocess.list2cmdline([str(p) for p in params])
 
 
 def _ensure_admin():
@@ -37,7 +48,7 @@ def _ensure_admin():
         target, params = sys.executable, sys.argv[1:]
     else:
         target, params = sys.executable, [os.path.abspath(sys.argv[0])] + sys.argv[1:]
-    quoted = " ".join('"%s"' % p for p in params)
+    quoted = _quote_windows_args(params)
     ret = ctypes.windll.shell32.ShellExecuteW(
         None, "runas", target, quoted, os.getcwd(), 1)  # SW_SHOWNORMAL
     if ret > 32:            # 成功启动提权进程 -> 当前非特权实例退出
