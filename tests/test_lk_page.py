@@ -157,9 +157,103 @@ def test_patch_cancel_does_not_start_worker(win, monkeypatch, tmp_path):
     page._img = str(img)
     page.in_out.setText(str(tmp_path))
     page.chk_lock.setChecked(True)
+    _tick_all_ack(page)
     page._patch()
     assert page._worker is None
     assert not (tmp_path / "lk_patched.img").exists()
+
+
+# ---------------- 风险确认门控 ----------------
+
+def _tick_all_ack(page):
+    for c in page._ack_checkboxes():
+        c.setChecked(True)
+
+
+def _fresh_page(monkeypatch):
+    import ui.pages.lk_page as lp
+    got = []
+    monkeypatch.setattr(lp, "notify_warning",
+                        lambda *a, **k: got.append(("warning",) + a[1:]))
+    monkeypatch.setattr(lp, "confirm",
+                        lambda *a, **k: got.append(("confirm",) + a[1:]) or True)
+    return lp.LkPage(_FakeMain()), got
+
+
+def test_patch_button_disabled_until_every_acknowledgement_is_ticked(monkeypatch):
+    p, _got = _fresh_page(monkeypatch)
+    assert not p.btn_patch.isEnabled(), "一条风险都没确认时不能修补"
+
+    p.chk_ack_understand.setChecked(True)
+    p.chk_ack_unlocked.setChecked(True)
+    assert not p.btn_patch.isEnabled(), "少勾一条仍不能修补"
+
+    p.chk_ack_bl2.setChecked(True)
+    assert p.btn_patch.isEnabled()
+
+    p.chk_ack_unlocked.setChecked(False)
+    assert not p.btn_patch.isEnabled(), "取消勾选要重新禁用"
+
+
+def test_patch_refuses_until_acknowledgements_are_ticked(monkeypatch, tmp_path):
+    p, got = _fresh_page(monkeypatch)
+    img = tmp_path / "lk.img"
+    img.write_bytes(b"\x00" * 512)
+    p._img = str(img)
+    p.in_out.setText(str(tmp_path))
+    _tick_all_ack(p)
+    p.chk_ack_unlocked.setChecked(False)
+
+    p._patch()
+    assert p._worker is None, "没勾齐风险确认时不能开始修补"
+    assert got and got[0][0] == "warning"
+    assert "解锁状态" in got[0][2], "提示要指出缺的是哪一条"
+    assert not any(g[0] == "confirm" for g in got), "门控要挡在确认框之前"
+
+
+def test_acknowledgements_are_reset_after_a_patch(monkeypatch, tmp_path):
+    p, _got = _fresh_page(monkeypatch)
+    img = tmp_path / "lk.img"
+    img.write_bytes(b"\x00" * 512)
+    p._img = str(img)
+    p.in_out.setText(str(tmp_path))
+    _tick_all_ack(p)
+    assert p.btn_patch.isEnabled()
+
+    p._on_done(0, "log", [("全局状态读取", "d", 0x61B64, lk.PR_OK)],
+               str(tmp_path / "lk_patched.img"), write=True)
+    assert not any(c.isChecked() for c in p._ack_checkboxes())
+    assert not p.btn_patch.isEnabled(), "一次修补后必须重新确认"
+
+
+def test_acknowledgements_reset_when_the_image_changes(monkeypatch, tmp_path):
+    p, _got = _fresh_page(monkeypatch)
+    _tick_all_ack(p)
+    assert p.btn_patch.isEnabled()
+
+    import ui.pages.lk_page as lp
+    monkeypatch.setattr(lp.theme, "file_dialog",
+                        lambda *a, **k: (True, str(tmp_path / "lk.img"), ""))
+    p._pick_image()
+    assert not any(c.isChecked() for c in p._ack_checkboxes())
+    assert not p.btn_patch.isEnabled(), "换镜像后要重新确认风险"
+
+
+def test_bl2_item_is_skipped_when_the_image_has_no_bl2(monkeypatch, tmp_path):
+    p, _got = _fresh_page(monkeypatch)
+    p._detect = {"lk": (0x200, 0xE00), "bl2": None}
+    p._sync_ack_gate()
+
+    p.chk_ack_understand.setChecked(True)
+    p.chk_ack_unlocked.setChecked(True)
+    assert p.btn_patch.isEnabled(), "没有 bl2_ext 时不应要求确认 bl2 项"
+    assert not p.chk_ack_bl2.isEnabled()
+    assert "不含 bl2_ext" in p.chk_ack_bl2.text()
+
+    p._detect = {"lk": (0x200, 0xE00), "bl2": (0x1200, 0xC00)}
+    p._sync_ack_gate()
+    assert p.chk_ack_bl2.isEnabled()
+    assert not p.btn_patch.isEnabled(), "镜像含 bl2_ext 时必须确认这一项"
 
 
 # ---------------- 结果状态机 ----------------

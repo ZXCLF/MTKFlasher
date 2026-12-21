@@ -61,10 +61,16 @@ class LkPatchWorker(QThread):
 class LkPage(QWidget):
     """LK 修补页：分析 → 确认 → 修补并保存。"""
 
+    # 补丁默认会关掉 bl2_ext 校验，确认项文案要前后一致（_sync_ack_gate 也会用）。
+    _ACK_BL2 = ("我知道修补会关闭 bl2_ext 安全校验（免授权深刷）："
+                "EL3 校验策略恒返回 0，之后加载的镜像不再校验，"
+                "等于移除设备的一道信任保护。")
+
     def __init__(self, main):
         super().__init__()
         self.main = main
         self._worker = None
+        self._busy = False
         self._img = ""
         self._detect = None      # {"lk": (off, len) | None, "bl2": (off, len) | None}
         self._build()
@@ -122,6 +128,32 @@ class LkPage(QWidget):
             "就会自动一并修补——它把 EL3 的校验策略改成恒返回 0，之后的镜像不再校验。"))
         v.addWidget(gcat)
 
+        # ---- 风险确认：修补前必须逐条勾选，"修补并保存"才可用
+        gack = Card("风险确认（逐条勾选后才能修补）")
+        g = gack.body
+        self.chk_ack_understand = CheckBox(
+            "我知道我在做什么，也明白这意味什么：刷入后设备可能变砖、丢数据，"
+            "BL 锁定状态会改变。")
+        self.chk_ack_unlocked = CheckBox(
+            "我知道当前手机处于解锁状态：引导加载程序解锁时（seccfg），"
+            "Preloader 会跳过对 bl2_ext 分区的校验。")
+        self.chk_ack_bl2 = CheckBox(self._ACK_BL2)
+        for c in (self.chk_ack_understand, self.chk_ack_unlocked, self.chk_ack_bl2):
+            c.setChecked(False)
+            g.addWidget(c)
+        g.addWidget(BodyLabel(
+            "刷入修补后的 LK 前必须先清除数据（擦除 userdata 或恢复出厂），"
+            "否则 TEE 无法解密旧数据，设备会卡在解密/启动失败。"))
+        v.addWidget(gack)
+
+        # 复选框 / 镜像 / 输出目录任一变化都重算"修补并保存"是否可点：
+        # 换镜像可能改变 bl2_ext 项是否适用，先选输出目录时输入框还是空的。
+        # （in_out 在下面的"输出"卡里创建，连接统一放在构建末尾。）
+        self.chk_ack_understand.stateChanged.connect(self._sync_ack_gate)
+        self.chk_ack_unlocked.stateChanged.connect(self._sync_ack_gate)
+        self.chk_ack_bl2.stateChanged.connect(self._sync_ack_gate)
+        self.in_img.textChanged.connect(self._sync_ack_gate)
+
         # ---- 输出
         gout = Card("输出")
         g = gout.body
@@ -174,6 +206,7 @@ class LkPage(QWidget):
         self.log.setMinimumHeight(140)
         v.addWidget(self.log)
 
+        self.in_out.textChanged.connect(self._sync_ack_gate)
         self._set_busy(False)
 
     # ---------------- 输入
@@ -187,6 +220,8 @@ class LkPage(QWidget):
         self.in_img.setText(path)
         if not self.in_out.text().strip():
             self.in_out.setText(os.path.dirname(path))
+        # 换镜像后重新确认风险：不同镜像可能含 bl2_ext，不能沿用上一份的勾选。
+        self._reset_acknowledgements()
         self._detect_file()
 
     def _pick_out(self):
@@ -203,12 +238,14 @@ class LkPage(QWidget):
                 img = bytearray(f.read())
         except OSError as e:
             self.lbl_detect.setText("无法读取：%s" % e)
+            self._sync_ack_gate()
             return
         try:
             lk_part = lk.find_partition(img, "lk")
             bl2_part = lk.find_partition(img, "bl2_ext")
         except Exception as e:
             self.lbl_detect.setText("识别失败：%s" % e)
+            self._sync_ack_gate()
             return
         self._detect = {"lk": lk_part, "bl2": bl2_part}
         bits = ["MTK 容器" if lk_part else "裸镜像"]
@@ -219,6 +256,60 @@ class LkPage(QWidget):
         else:
             bits.append("不含 bl2_ext（免授权深刷会跳过）")
         self.lbl_detect.setText(" · ".join(bits))
+        self._sync_ack_gate()
+
+    # ---------------- 风险确认
+    def _ack_checkboxes(self):
+        return (self.chk_ack_understand, self.chk_ack_unlocked, self.chk_ack_bl2)
+
+    def _bl2_applicable(self):
+        """当前镜像是否会执行 bl2_ext 修补。未选镜像时按"会"要求，不放松门控。"""
+        detect = self._detect
+        return bool(detect is None or detect.get("bl2"))
+
+    def _all_acknowledged(self):
+        for c in self._ack_checkboxes():
+            if c is self.chk_ack_bl2 and not self._bl2_applicable():
+                continue
+            if not c.isChecked():
+                return False
+        return True
+
+    def _sync_ack_gate(self):
+        """三条风险确认没勾齐，或正在修补/分析时，"修补并保存"不可点。"""
+        if getattr(self, "btn_patch", None) is None:
+            return
+        self.btn_patch.setEnabled(not self._busy and self._all_acknowledged())
+        if self._bl2_applicable():
+            self.chk_ack_bl2.setEnabled(not self._busy)
+            self.chk_ack_bl2.setText(self._ACK_BL2)
+        else:
+            self.chk_ack_bl2.setEnabled(False)
+            self.chk_ack_bl2.setText(
+                "当前镜像不含 bl2_ext：本次不会执行免授权深刷修补，这一项无需确认。")
+
+    def _missing_acknowledgements(self):
+        labels = {
+            "understand": "我知道我在做什么",
+            "unlocked": "我知道当前手机处于解锁状态",
+            "bl2": "我知道会关闭 bl2_ext 安全校验",
+        }
+        missing = []
+        for key, c in zip(("understand", "unlocked", "bl2"),
+                          self._ack_checkboxes()):
+            if key == "bl2" and not self._bl2_applicable():
+                continue
+            if not c.isChecked():
+                missing.append(labels[key])
+        return missing
+
+    def _reset_acknowledgements(self):
+        """一次修补完成或换了镜像后重新确认，避免下一次误点直接放行。"""
+        for c in self._ack_checkboxes():
+            c.blockSignals(True)
+            c.setChecked(False)
+            c.blockSignals(False)
+        self._sync_ack_gate()
 
     def _cats(self):
         """勾选 → 类别位。注意位 4（值 3）在原脚本里没有含义，不要映射过去。"""
@@ -245,10 +336,21 @@ class LkPage(QWidget):
         if self._cats() == 0:
             notify_warning(self, "提示", "至少要勾选一项修补类别。")
             return
+        # 门控：三条风险确认没勾齐就不能进入确认框（按钮此时也应是禁用的）。
+        missing = self._missing_acknowledgements()
+        if missing:
+            notify_warning(
+                self, "需要逐条确认风险",
+                "请先在上方「风险确认」里勾选以下项：\n\n%s\n\n"
+                "其中包含当前手机的锁定状态（seccfg）：设备处于解锁状态时，"
+                "Preloader 会跳过对 bl2_ext 分区的校验。"
+                % "\n".join("    □ " + m for m in missing))
+            return
         out = self._out_path()
         msg = ("将修补 %s\n输出：%s\n\n" % (os.path.basename(self._img), out))
-        if (self._detect or {}).get("bl2"):
-            msg += "镜像含 bl2_ext，安全校验（免授权深刷）会自动一并修补。\n\n"
+        if self._bl2_applicable():
+            msg += ("镜像含 bl2_ext，安全校验（免授权深刷）会自动一并修补——"
+                    "EL3 校验策略恒返回 0，之后加载的镜像不再校验。\n\n")
         msg += ("刷入修补后的 LK 前必须先清除数据：BL 状态改变后 TEE 无法解密旧数据，"
                 "不清数据会卡在解密/启动失败。\n"
                 "修补后 LK 不保证正确（仅在 OPPO / 一加实测），请确保有原机备份。\n\n"
@@ -299,6 +401,8 @@ class LkPage(QWidget):
             notify_success(self, "修补完成",
                            "已生成 %s（%d 处修补）。\n\n刷入前请先清除数据。"
                            % (os.path.basename(written), ok))
+            # 一次修补完成即作废确认，下一次必须重新逐条勾选。
+            self._reset_acknowledgements()
         elif rc < 0:
             self.lbl_status.setText("运行出错")
         elif write and ok:
@@ -371,8 +475,9 @@ class LkPage(QWidget):
         return True
 
     def _set_busy(self, busy):
+        self._busy = busy
         self.btn_analyze.setEnabled(not busy)
-        self.btn_patch.setEnabled(not busy)
+        self._sync_ack_gate()
 
     def set_enabled(self, allowed):
         """修补是纯本地操作，不依赖设备连接——始终可点。"""

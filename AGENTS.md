@@ -8,7 +8,7 @@ vendored 的 `mtkclient/`。用户可见文档见 `README.md`，这里只写容�
 没有 linter / 类型检查 / CI，唯一的验证是 pytest 与 `--selftest`：
 
 ```bash
-.venv/bin/python -m pytest          # 全量，约 5 秒，322 passed / 14 skipped
+.venv/bin/python -m pytest          # 全量，约 5 秒（当前 335 passed / 14 skipped）
 .venv/bin/python main.py --selftest # 无界面冒烟：解析器断言 + 打印设备/分区/步骤
 ```
 
@@ -38,6 +38,10 @@ GUI 不直接调 mtkclient 的 API，而是起 `mtk.py server` 子进程并复�
   `ui/session.py` 的 `RE_PART_MISSING` / `RE_WRITE_FAILED`，不要只信 returncode。
 - 危险分区只有一处来源：`ui/backup.py:danger_reason()`。写/擦路径都必须经过它，
   不要在各页面另建名单（历史上就是漏了这个导致 nvram/persist 走了普通确认）。
+- LK 修补落盘前有三条强制风险确认（`LkPage._ack_checkboxes()`，含"当前手机处于解锁
+  状态"）。`_patch()` 的门控与 `btn_patch` 的可用性都走 `_all_acknowledged()`；新增
+  写入入口必须复用同一判断，不要在别处复制一份。换镜像、修补成功后确认会自动清空，
+  这是有意为之。
 
 ## 进程与打包
 
