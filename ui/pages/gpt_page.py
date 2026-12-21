@@ -80,14 +80,15 @@ def _validate_pgpt_entries(entries, total_lba):
 
 
 def _validate_pgpt_image(pgpt_path, sector):
-    """读取 PGPT.img 并校验其分区条目，返回 (错误列表, 分区数)。
+    """读取 PGPT.img 并校验其分区条目，返回 (错误列表, 分区数, 镜像声明的总 LBA)。
 
     读取/签名失败抛异常由调用方处理；校验失败返回非空错误列表。
+    total_lba 取自镜像自己的 AltLBA，供调用方与设备实测容量交叉校验。
     """
     from mtk_gpt import read_existing_entries
     existing, hdr = read_existing_entries(pgpt_path, sector)
     total_lba = struct.unpack_from("<Q", hdr, 32)[0] + 1
-    return _validate_pgpt_entries(existing, total_lba), len(existing)
+    return _validate_pgpt_entries(existing, total_lba), len(existing), total_lba
 
 
 class GptPage(QWidget):
@@ -644,7 +645,7 @@ class GptPage(QWidget):
         # 最后一道闸——生成的镜像已在 resolve_layout 校验过，但用户自带的镜像
         # 几何固化在文件里、从没经过校验，必须在此独立把关。
         try:
-            errs, _n = _validate_pgpt_image(pgpt, self._sector)
+            errs, _n, img_total = _validate_pgpt_image(pgpt, self._sector)
         except Exception as e:
             notify_error(self, "GPT 校验失败",
                          "读取 PGPT.img 出错（请确认「存储类型」与镜像实际扇区一致）：%s" % e)
@@ -654,6 +655,21 @@ class GptPage(QWidget):
                          "所选 PGPT.img 的分区布局不合法，刷入会导致分区数据互相覆盖或"
                          "设备无法启动：\n\n" + "\n".join(errs[:8])
                          + ("\n…" if len(errs) > 8 else ""))
+            return
+        # 上面的越界检查是相对镜像自己声明的总 LBA 做的，镜像永远"自洽"。若
+        # 「磁盘容量」填错，布局就按错的总扇区数算出来了，写进设备后分区表越界。
+        # 设备侧实测总扇区数已知时必须一致；读不到（未连接/未读到 GPT）时无法判定。
+        dev_total = int(self.main.device_meta.get("total_sectors") or 0)
+        if dev_total and img_total != dev_total:
+            notify_error(
+                self, "GPT 容量与设备不一致，已拒绝刷写",
+                "镜像声明的总扇区数为 %d，当前设备是 %d（扇区 %d 字节）。\n\n"
+                "不一致通常意味着：\n"
+                "  · 「磁盘容量」填错了——镜像按错误的总容量生成；\n"
+                "  · 或这份 PGPT.img 来自另一台/另一款设备。\n\n"
+                "写进去会让分区表越界、设备无法启动。请按实测容量重新生成，"
+                "或改刷原机的 GPT 备份。"
+                % (img_total, dev_total, self._sector))
             return
 
         if not self._confirm("确认刷写 GPT", confirm_text):
