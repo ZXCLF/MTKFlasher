@@ -302,3 +302,98 @@ def test_restore_abort_updates_the_status_text(win, tmp_path, monkeypatch):
     page._restore()
 
     assert "中止" in page.lbl_restore.text()
+
+
+# ---------------- 备份/恢复的 SHA256 哈希：进度 + 取消 ----------------
+# GB 级备份的哈希要几十秒到几分钟。以前把整个窗口 setEnabled(False)，用户既看不到
+# 进展也点不到取消；现在只禁用本页控件，进度走全局进度条，取消走线程安全的标志。
+
+def test_hash_progress_updates_the_bar(win):
+    page = win.tab_backup
+    page._on_hash_progress(50, 200)
+    assert "25%" in page.lbl_status.text()
+    assert win.progress.value() == 25
+
+
+def test_hash_progress_cb_throttles_by_percent(win):
+    page = win.tab_backup
+    got = []
+    page.hash_progress.connect(lambda d, t: got.append((d, t)))
+
+    cb = page._make_progress_cb()
+    cb(1, 1000)      # 0%
+    cb(5, 1000)      # 0%，与上一次同百分比 -> 不重复 emit
+    cb(15, 1000)     # 1%
+    cb(999, 1000)    # 99%
+
+    assert got == [(1, 1000), (15, 1000), (999, 1000)]
+
+
+def test_hash_can_be_cancelled_from_the_ui(win):
+    """点"取消校验"后哈希线程要尽快退出（按块检查取消标志）。"""
+    import time
+
+    from PySide6.QtCore import QTimer
+
+    from ui import backup
+
+    page = win.tab_backup
+
+    def fn():
+        while True:
+            if page._cancel.is_set():
+                raise backup.Cancelled("已取消")
+            time.sleep(0.01)
+
+    QTimer.singleShot(50, page._cancel_hash)     # 在嵌套事件循环里触发
+    outcome = page._run_hash(fn)
+
+    assert outcome["ok"] is False
+    assert page.is_busy() is False
+    assert page.lbl_status.text() == "已取消"
+    assert not page.btn_cancel.isEnabled()
+
+
+def test_backup_shutdown_sets_the_cancel_flag(win):
+    page = win.tab_backup
+    page._cancel.clear()
+    assert page.is_busy() is False
+    assert page.shutdown() is True
+    assert page._cancel.is_set()
+
+
+def test_write_manifest_smoke_with_progress(win, tmp_path, monkeypatch):
+    """_write_manifest 的调用签名与 _backup_done 的 lambda 一致（端到端冒烟）。
+
+    重构过签名：漏一个 kwargs 只会在真机备份收尾时才炸，这里用一份最小
+    合法 GPT 把它锁住。
+    """
+    import mtk_gpt
+    from ui import backup
+
+    sector, total = 512, 2048
+    pgpt, _sgpt = mtk_gpt.generate_gpt_images(
+        [mtk_gpt.ResolvedPartition("boot_a", 40, 100, 0)],
+        total * sector, sector)
+
+    out = tmp_path / "Backup"
+    (out / "gpt").mkdir(parents=True)
+    (out / "gpt" / "primary.bin").write_bytes(pgpt)
+    (out / "boot_a.bin").write_bytes(b"x" * 16)
+
+    monkeypatch.setitem(win.device_meta, "sector_size", sector)
+    monkeypatch.setitem(win.device_meta, "total_sectors", total)
+    monkeypatch.setitem(win.device_meta, "disk_size", total * sector)
+    sel = [{"name": "boot_a", "start_lba": 40, "size": 16}]
+    seen = []
+    try:
+        win.tab_backup._write_manifest(
+            str(out), sel,
+            progress_cb=lambda d, t: seen.append((d, t)),
+            cancel=lambda: False)
+    finally:
+        win.device_meta.clear()
+
+    m = backup.load_manifest(str(out))
+    assert [i.name for i in m.items] == ["boot_a"]
+    assert seen[-1] == (16, 16)

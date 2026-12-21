@@ -7,8 +7,9 @@
       任一不符直接拒绝；通过后确认再按分区名刷回。
 """
 import os
+import threading
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QHeaderView,
     QTableWidgetItem, QVBoxLayout, QWidget,
@@ -41,6 +42,9 @@ CATEGORY_TIP = {
 
 
 class BackupPage(QWidget):
+    # 哈希进度（后台线程 emit，Qt 排队送到 _on_hash_progress）
+    hash_progress = Signal(int, int)      # (done_bytes, total_bytes)
+
     def __init__(self, main):
         super().__init__()
         self.main = main
@@ -48,6 +52,11 @@ class BackupPage(QWidget):
         self._manifest = None
         self._gpt_info = None    # load_gpt_backup() 校验通过的元数据
         self._populating = False  # 填充表格时屏蔽 itemChanged，避免误触发计数
+        self._hash_worker = None  # 正在跑的哈希线程（清单生成 / 恢复前校验）
+        self._cancel = threading.Event()   # 用户点了"取消"
+        self._busy = False       # 哈希期间本页控件整体禁用
+        self._allowed = set()    # 最近一次 set_enabled 传入的可用操作集
+        self.hash_progress.connect(self._on_hash_progress)
         self._build()
 
     # ---------------- UI
@@ -179,9 +188,18 @@ class BackupPage(QWidget):
                           position=ToolTipPosition.TOP))
         v.addWidget(gr)
 
+        # 哈希进度/结果 + 取消。GB 级备份的清单校验要几十秒到几分钟，
+        # 既要有进度也要能中止（以前把整个窗口 setEnabled(False)，两样都没有）。
+        bottom = QHBoxLayout()
+        bottom.setSpacing(15)
+        self.btn_cancel = PushButton("取消校验")
+        self.btn_cancel.setEnabled(False)
+        self.btn_cancel.clicked.connect(self._cancel_hash)
+        bottom.addWidget(self.btn_cancel)
         self.lbl_status = BodyLabel("")
         self.lbl_status.setWordWrap(True)
-        v.addWidget(self.lbl_status)
+        bottom.addWidget(self.lbl_status, 1)
+        v.addLayout(bottom)
 
     # ---------------- 分区列表
     def refresh(self):
@@ -378,25 +396,27 @@ class BackupPage(QWidget):
             self.main.append_log(
                 "[备份] 可选 preloader 引导区读取失败，已继续生成 manifest：%s\n"
                 % "、".join(label for _rc, label in optional_failed))
-        # 重建 SGPT + 逐分区 SHA256 + manifest 是 GB 级重活，放后台线程；
-        # 同步做会让窗口在备份收尾阶段假死数分钟。
+        # 重建 SGPT + 逐分区 SHA256 + manifest 是 GB 级重活，放后台线程，并给
+        # 进度、允许取消：同步做会让窗口在备份收尾阶段假死数分钟。
         self.lbl_backup.setText("正在生成清单（校验 SHA256）…")
-        worker = tasks.FuncWorker(lambda: self._write_manifest(out, sel))
-        self.main.setEnabled(False)
-        try:
-            outcome = tasks.wait_for(worker)
-        finally:
-            self.main.setEnabled(True)
+        cb = self._make_progress_cb()
+        outcome = self._run_hash(
+            lambda: self._write_manifest(out, sel, progress_cb=cb,
+                                         cancel=self._cancel.is_set))
         if not outcome["ok"]:
-            self.lbl_backup.setText("manifest 生成失败")
-            notify_error(self, "备份清单失败", outcome["error"])
+            if self._cancel.is_set():
+                self.lbl_backup.setText("已取消：未生成 manifest")
+                self.main.append_log("[备份] 已取消（清单生成中断）\n")
+            else:
+                self.lbl_backup.setText("manifest 生成失败")
+                notify_error(self, "备份清单失败", outcome["error"])
             return
         self.lbl_backup.setText("备份完成：%s（%d 个分区）" % (out, len(sel)))
         notify_success(
             self, "备份完成", "目录：\n%s\n\n分区：%d\n含 GPT 备份与 manifest.json"
             % (out, len(sel)))
 
-    def _write_manifest(self, out, sel):
+    def _write_manifest(self, out, sel, progress_cb=None, cancel=None):
         """备份收尾的纯 IO 部分（在后台线程执行，不碰 Qt）。"""
         # 读失败时引擎只打日志、rc 仍是 0，writedata 已把半截文件留在盘上。
         # 按设备分区容量交叉校验：文件比分区小 = 短读。宁可让整次备份失败，也不能
@@ -438,7 +458,8 @@ class BackupPage(QWidget):
         meta = dict(self.main.device_meta)
         meta["disk_guid"] = gpt_info.get("disk_guid", "")
         m = backup.make_manifest(meta, parts, out, gpt={
-            "dir": "gpt", "disk_guid": gpt_info.get("disk_guid", "")})
+            "dir": "gpt", "disk_guid": gpt_info.get("disk_guid", "")},
+            progress_cb=progress_cb, cancel=cancel)
         # preloader 引导区镜像纳入 manifest：每槽一项，parttype 记在 group。
         # 命名 preloader_raw_boot1/boot2，恢复时可识别为「boot 区裸镜像」，
         # 用 wo --parttype 刷当前激活槽（不能按名 w，user 区 GPT 无此分区）。
@@ -451,7 +472,7 @@ class BackupPage(QWidget):
                     m.items.append(backup.BackupItem(
                         name=backup.PRELOADER_RAW_PREFIX + boot,
                         file=fn, size=os.path.getsize(p),
-                        sha256=backup.sha256_file(p),
+                        sha256=backup.sha256_file(p, cancel=cancel),
                         group=boot))
                 else:
                     missing_pre.append(boot)
@@ -474,17 +495,19 @@ class BackupPage(QWidget):
         except backup.BackupError as e:
             notify_error(self, "恢复被拒绝", str(e))
             return
-        # 逐分区 SHA256 是 GB 级重活：放后台线程，避免恢复前窗口假死。
+        # 逐分区 SHA256 是 GB 级重活：放后台线程，带进度、可取消。
         self.lbl_restore.setText("正在校验备份文件（SHA256）…")
-        worker = tasks.FuncWorker(lambda: backup.verify_backup(m, d))
-        self.main.setEnabled(False)
-        try:
-            outcome = tasks.wait_for(worker)
-        finally:
-            self.main.setEnabled(True)
+        cb = self._make_progress_cb()
+        outcome = self._run_hash(
+            lambda: backup.verify_backup(m, d, progress_cb=cb,
+                                         cancel=self._cancel.is_set))
         if not outcome["ok"]:
-            self.lbl_restore.setText("恢复被拒绝：校验未完成")
-            notify_error(self, "恢复被拒绝", outcome["error"])
+            if self._cancel.is_set():
+                self.lbl_restore.setText("已取消：备份未恢复")
+                self.main.append_log("[恢复] 已取消（SHA256 校验中断）\n")
+            else:
+                self.lbl_restore.setText("恢复被拒绝：校验未完成")
+                notify_error(self, "恢复被拒绝", outcome["error"])
             return
         errs = outcome["result"]
         if errs:
@@ -741,7 +764,88 @@ class BackupPage(QWidget):
                        % (len(names), "、".join(names[:8])),
                        yes="确认恢复", cancel="取消")
 
+    # ---------------- 哈希重活：进度 + 取消 ----------------
+    def _make_progress_cb(self):
+        """生成哈希进度回调（在后台线程被调用）。
+
+        按百分比节流：GB 级文件有上千个 1MB 块，逐块 emit 会把事件队列刷爆。
+        """
+        state = {"pct": -1}
+
+        def cb(done, total):
+            if not total:
+                return
+            pct = int(done * 100 // total)
+            if pct != state["pct"]:
+                state["pct"] = pct
+                self.hash_progress.emit(done, total)   # 排队送到 GUI 线程
+
+        return cb
+
+    def _on_hash_progress(self, done, total):
+        """哈希进度（GUI 线程）：进度条与文案都跟着哈希走。"""
+        if not total:
+            return
+        pct = min(100, int(done * 100 // total))
+        self.lbl_status.setText("正在校验 SHA256：%s / %s（%d%%）"
+                                % (hsize(done), hsize(total), pct))
+        self.main.on_progress(pct)
+
+    def _cancel_hash(self):
+        self._cancel.set()
+        self.btn_cancel.setEnabled(False)
+        self.lbl_status.setText("正在取消…")
+
+    def _run_hash(self, fn):
+        """后台跑哈希重活：禁用本页控件、显示进度、可取消。
+
+        不再 setEnabled(False) 整个窗口——那样连"取消"都点不到，用户也看不到
+        任何进展。互斥改由本页控件禁用保证：别处不能再发起一次备份/恢复。
+        """
+        self._cancel.clear()
+        worker = tasks.FuncWorker(fn)
+        self._hash_worker = worker
+        self._set_busy(True)
+        try:
+            outcome = tasks.wait_for(worker)
+        finally:
+            self._hash_worker = None
+            self._set_busy(False)
+        self.lbl_status.setText(
+            "已取消" if not outcome["ok"] and self._cancel.is_set() else "")
+        return outcome
+
+    def is_busy(self):
+        """是否有哈希重活在跑（供主窗口关闭前判断）。"""
+        return self._hash_worker is not None
+
+    def shutdown(self):
+        """退出前取消哈希并等线程收尾；返回 False = 没能在超时内停下。
+
+        取消标志在哈希循环里按块检查，正常毫秒级返回。
+        """
+        self._cancel.set()
+        w = self._hash_worker
+        if w is None:
+            return True
+        return bool(w.wait(8000))
+
+    def _set_busy(self, busy):
+        self._busy = busy
+        widgets = [self.table, self.btn_refresh, self.btn_sel_crit,
+                   self.btn_sel_all, self.btn_backup, self.btn_restore,
+                   self.chk_preloader, self.chk_rewrite_gpt]
+        widgets += list(self._cat_boxes.values())
+        for w in widgets:
+            w.setEnabled(not busy)
+        self.btn_cancel.setEnabled(busy)
+        if not busy:
+            self.set_enabled(self._allowed)
+
     def set_enabled(self, allowed):
+        self._allowed = set(allowed)
+        if self._busy:      # 哈希期间别让状态变化把按钮重新点亮
+            return
         ok = "read" in allowed and "write" in allowed
         for b in (self.btn_refresh, self.btn_backup, self.btn_restore,
                   self.btn_sel_crit, self.btn_sel_all):

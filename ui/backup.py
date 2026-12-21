@@ -157,6 +157,13 @@ class BackupError(Exception):
     pass
 
 
+class Cancelled(Exception):
+    """耗时操作被用户取消（GB 级哈希等）。
+
+    与 BackupError 分开：取消不是"备份/校验失败"，调用方要据此区分提示文案。
+    """
+
+
 # ---------------- 分组 ----------------
 def _slot_base(name):
     return re.sub(r"_[ab]$", "", name or "", flags=re.I)
@@ -228,11 +235,22 @@ def safe_filename(name):
     return safe_stem(name) + ".bin"
 
 
-def sha256_file(path):
+def sha256_file(path, progress_cb=None, cancel=None):
+    """算文件 SHA256。
+
+    progress_cb(done_bytes) — 每块回调一次（调用方自己聚合、自己节流）。
+    cancel() 返回真时抛 Cancelled：GB 级分区哈希要能中途停下。
+    """
     h = hashlib.sha256()
+    done = 0
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            if cancel is not None and cancel():
+                raise Cancelled("已取消")
             h.update(chunk)
+            done += len(chunk)
+            if progress_cb is not None:
+                progress_cb(done)
     return h.hexdigest()
 
 
@@ -603,15 +621,17 @@ class Manifest(object):
 
 
 def make_manifest(meta, partitions, directory, selected=None, gpt=None,
-                  notes=None):
+                  notes=None, progress_cb=None, cancel=None):
     """由已落盘的分区镜像生成清单并校验文件。
 
     meta:       {model, platform, sector_size, total_sectors, disk_size, disk_guid}
     partitions: 每项 {name, start_lba, size_bytes}
     selected:   要纳入清单的分区名集合；None = 全部
+    progress_cb(done_bytes, total_bytes) — 逐分区哈希的总体进度（可 None）。
+    cancel() 返回真时抛 Cancelled（可 None）。
     """
     wanted = set(selected) if selected is not None else None
-    items = []
+    picked = []
     for p in partitions:
         name = str(p.get("name") or "")
         if not name:
@@ -622,15 +642,29 @@ def make_manifest(meta, partitions, directory, selected=None, gpt=None,
         path = os.path.join(directory, fname)
         if not os.path.isfile(path):
             raise BackupError("缺少备份文件：" + path)
+        picked.append((p, name, fname, path))
+    if not picked:
+        raise BackupError("没有可备份的分区")
+    total = sum(os.path.getsize(path) for _p, _n, _f, path in picked)
+    items = []
+    base = 0
+    for p, name, fname, path in picked:
+        size = os.path.getsize(path)
+
+        def _cb(done, _base=base):
+            if progress_cb is not None:
+                progress_cb(_base + done, total)
+
+        digest = sha256_file(path, progress_cb=_cb, cancel=cancel)
         items.append(BackupItem(
-            name=name, file=fname, size=os.path.getsize(path),
-            sha256=sha256_file(path),
+            name=name, file=fname, size=size, sha256=digest,
             start_lba=int(p.get("start_lba") or 0),
-            size_bytes=int(p.get("size_bytes") or os.path.getsize(path)),
+            size_bytes=int(p.get("size_bytes") or size),
             group=group_of(name),
         ))
-    if not items:
-        raise BackupError("没有可备份的分区")
+        base += size
+    if progress_cb is not None:
+        progress_cb(total, total)
     return Manifest(
         created=time.strftime("%Y-%m-%d %H:%M:%S"),
         model=str(meta.get("model") or ""),
@@ -696,27 +730,50 @@ def load_manifest(directory):
 
 
 # ---------------- 恢复前校验 ----------------
-def verify_backup(manifest, directory):
-    """校验备份文件本身：存在 + 大小 + SHA256。返回错误列表。"""
+def verify_backup(manifest, directory, progress_cb=None, cancel=None):
+    """校验备份文件本身：存在 + 大小 + SHA256。返回错误列表。
+
+    progress_cb(done_bytes, total_bytes) — 逐分区哈希的总体进度（可 None）。
+    cancel() 返回真时抛 Cancelled（可 None）：GB 级备份的校验要能中途停下。
+    """
     errors = []
+    sizes = {}
+    total = 0
+    for item in manifest.items:
+        path = os.path.join(directory, item.file)
+        if os.path.isfile(path):
+            size = os.path.getsize(path)
+            sizes[item.file] = size
+            total += size
+    base = 0
     for item in manifest.items:
         path = os.path.join(directory, item.file)
         if not os.path.isfile(path):
             errors.append("缺少文件：" + item.name)
             continue
-        actual = os.path.getsize(path)
+        actual = sizes.get(item.file, 0)
         # 0 字节一律拒绝：引擎读失败时 writedata 已建出空文件，manifest 记的正是
         # "0 字节 + 空文件的 SHA256"，自洽到 SHA256 校验不出来；而写回时
         # writeflash 会把长度补齐到 512，等于把分区头部清成 0。
         if actual == 0:
             errors.append("备份文件为空（读取可能失败）：" + item.name)
             continue
+        if progress_cb is not None:
+            progress_cb(base, total)
+
+        def _cb(done, _base=base):
+            if progress_cb is not None:
+                progress_cb(_base + done, total)
+
         if not item.sha256:
             errors.append("清单缺少 SHA256：" + item.name)
-        elif sha256_file(path) != item.sha256:
+        elif sha256_file(path, progress_cb=_cb, cancel=cancel) != item.sha256:
             errors.append("SHA256 不一致：" + item.name)
         if item.size and actual != item.size:
             errors.append("大小不一致：" + item.name)
+        base += actual
+    if progress_cb is not None:
+        progress_cb(total, total)
     return errors
 
 

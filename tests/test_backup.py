@@ -400,3 +400,56 @@ def test_partition_offsets_skips_absent_and_preloader_raw():
 def test_partition_offsets_without_sector_size_is_silent():
     m = _manifest_offsets([("boot_a", 2048)])
     assert bk.match_partition_offsets(m, {"boot_a": {"offset": 0}}, 0) == []
+
+
+# ---------------- 哈希的进度与取消 ----------------
+# GB 级备份的 SHA256 是几十秒到几分钟的重活：界面要能看到进展，也要能中途停。
+# 取消用独立的 Cancelled 异常，调用方据此区分"用户取消"和"校验失败"。
+
+def test_sha256_file_reports_progress_per_chunk(tmp_path):
+    import hashlib
+    data = b"a" * (3 * 1024 * 1024)          # 3 个 1MiB 块
+    f = tmp_path / "x.bin"
+    f.write_bytes(data)
+    seen = []
+
+    digest = bk.sha256_file(str(f), progress_cb=seen.append)
+
+    assert seen == [1024 * 1024, 2 * 1024 * 1024, 3 * 1024 * 1024]
+    assert digest == hashlib.sha256(data).hexdigest()
+
+
+def test_sha256_file_cancel_raises_cancelled(tmp_path):
+    f = tmp_path / "x.bin"
+    f.write_bytes(b"a" * 0x1000)
+    with pytest.raises(bk.Cancelled):
+        bk.sha256_file(str(f), cancel=lambda: True)
+
+
+def test_verify_backup_cancel_raises_cancelled(tmp_path):
+    manifest, directory = _make_backup(tmp_path, sha256=None)
+    with pytest.raises(bk.Cancelled):
+        bk.verify_backup(manifest, directory, cancel=lambda: True)
+
+
+def test_verify_backup_reports_total_progress(tmp_path):
+    manifest, directory = _make_backup(tmp_path, sha256=None)   # boot_a.bin = b"hello"
+    seen = []
+
+    assert bk.verify_backup(manifest, directory,
+                            progress_cb=lambda d, t: seen.append((d, t))) == []
+
+    assert seen[0] == (0, 5)
+    assert seen[-1] == (5, 5)
+
+
+def test_make_manifest_reports_total_progress(tmp_path):
+    (tmp_path / "boot_a.bin").write_bytes(b"x" * 16)
+    parts = [{"name": "boot_a", "start_lba": 0, "size_bytes": 16}]
+    seen = []
+
+    m = bk.make_manifest({}, parts, str(tmp_path),
+                         progress_cb=lambda d, t: seen.append((d, t)))
+
+    assert m.items
+    assert seen[-1] == (16, 16)
