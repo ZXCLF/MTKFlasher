@@ -52,6 +52,53 @@ def test_read_sanitizes_output_name(win, tmp_path, monkeypatch):
     assert "/" not in os.path.basename(out_path)
 
 
+# ---------------- sparse 镜像硬拦 ----------------
+# sparse 镜像写进分区的是稀疏头/块元数据而非真实数据，分区直接损坏。
+# super 页与刷写页 preflight 都有这道拦截，本页的三个写入入口曾漏掉；
+# 用户从 OTA/payload 里取的 boot.img 常常就是 sparse。
+
+_SPARSE_BYTES = b"\x3a\xff\x26\xed" + b"\x00" * 0xFC
+
+
+def test_write_refuses_sparse_image(win, tmp_path, monkeypatch):
+    page = win.tab_part
+    page.meta = {"boot_a": {"offset": 0, "size": 0x1000000, "type": ""}}
+    img = tmp_path / "boot_a.img"
+    img.write_bytes(_SPARSE_BYTES)
+    calls, errors = [], []
+
+    monkeypatch.setattr(page, "selected", lambda: ["boot_a"])
+    monkeypatch.setattr(partitions_page.theme, "file_dialog",
+                        lambda *a, **k: (True, str(img), ""))
+    monkeypatch.setattr(partitions_page, "notify_error",
+                        lambda *a, **k: errors.append(a[2]))
+    monkeypatch.setattr(win, "run_command", lambda *a, **k: calls.append(a))
+
+    page._write_selected()
+
+    assert calls == []
+    assert errors and "sparse" in errors[0]
+
+
+def test_write_preloader_refuses_sparse_image(win, tmp_path, monkeypatch):
+    page = win.tab_part
+    page._active_slot = "_a"
+    page.cmb_boot.setCurrentIndex(0)          # 自动（按激活槽）
+    img = tmp_path / "preloader.bin"
+    img.write_bytes(_SPARSE_BYTES)
+    calls, errors = [], []
+
+    monkeypatch.setattr(partitions_page.theme, "file_dialog",
+                        lambda *a, **k: (True, str(img), ""))
+    monkeypatch.setattr(partitions_page, "notify_error",
+                        lambda *a, **k: errors.append(a[2]))
+    monkeypatch.setattr(win, "run_command", lambda *a, **k: calls.append(a))
+
+    page._write_preloader_active()
+
+    assert calls == []
+    assert errors and "sparse" in errors[0]
+
 
 def test_slot_detection_refuses_after_a_failed_read(win, monkeypatch):
     """读 misc/para 失败时不能按半截文件判槽位（按错槽写 preloader = 变砖）。

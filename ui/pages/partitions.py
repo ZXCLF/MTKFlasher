@@ -19,6 +19,7 @@ from .. import config, theme
 from ..util import hsize
 from .. import backup as bk
 from .. import rawaddr
+from ..sparse import is_sparse
 from .raw_dialog import RawAddressDialog
 
 
@@ -437,6 +438,23 @@ class PartitionPage(QWidget):
         label = "恢复出厂设置（完整擦除）" if mode == "full" else "恢复出厂设置"
         self.main.run_sequence(steps, label, kind="erase")
 
+    def _refuse_sparse(self, img, what):
+        """sparse 镜像一律拒绝写入：写进去的是稀疏头/块元数据，不是真实数据。
+
+        super 页与刷写页 preflight 都有这道硬拦，本页的三个写入入口此前漏了——
+        用户从 OTA/payload 里取到的 boot.img 常常是 sparse，写下去分区就废了。
+        返回 True = 已弹错，调用方必须中止。
+        """
+        if not is_sparse(img):
+            return False
+        notify_error(
+            self, "镜像是 sparse 格式，已拒绝写入",
+            "%s：%s 是 Android sparse 镜像。\n"
+            "直接写入会把稀疏元数据当成真实数据，%s 会损坏。\n"
+            "请先展开成 raw 再写入（「scatter/payload 刷写」页会自动展开）。"
+            % (what, os.path.basename(img), what))
+        return True
+
     def _write_selected(self):
         sel = self._sel_or_warn()
         if not sel:
@@ -450,6 +468,8 @@ class PartitionPage(QWidget):
         if not img or not os.path.exists(img):
             return
         part = sel[0]
+        if self._refuse_sparse(img, "分区「%s」" % part):
+            return
         # 单分区写没有走 flash 页的 preflight；这里补同样的硬校验：镜像超过分区
         # 容量时引擎按分区扇区数写、超出部分被静默截断（writeflash 的
         # length=min(fsize,length)），属数据损坏，直接拒绝。
@@ -654,6 +674,8 @@ class PartitionPage(QWidget):
             self, "选择 preloader 镜像", mode="open",
             name_filter="镜像 (*.bin *.img);;All (*)")
         if not img or not os.path.exists(img):
+            return
+        if self._refuse_sparse(img, "引导区 %s" % boot):
             return
         # 引导区容量硬校验：--parttype boot1/boot2 走裸写（从偏移 0 顺序写、不
         # clamp 到引导区实际容量），镜像超过引导区大小会溢出覆盖相邻存储 => 硬砖。

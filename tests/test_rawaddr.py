@@ -91,6 +91,26 @@ def test_prepare_write_source_larger_than_size_raises(tmp_path):
         rawaddr.prepare("USER", 0x0, 0x100, str(src), write=True)
 
 
+def test_prepare_write_rejects_sparse_source(tmp_path):
+    """sparse 源文件写不得：落盘的是稀疏头/块元数据，目标区域直接损坏。
+
+    裸写绕过 GPT，写坏哪一段都救不回来，故这道拦截放在 prepare() 这个
+    唯一的参数校验入口，GUI 各页无需各写一份。
+    """
+    src = tmp_path / "sparse.img"
+    src.write_bytes(b"\x3a\xff\x26\xed" + b"\x00" * 0xFC)
+    with pytest.raises(ValueError, match="sparse"):
+        rawaddr.prepare("USER", 0x0, 0x1000, str(src), write=True)
+
+
+def test_prepare_read_of_sparse_file_is_allowed(tmp_path):
+    # 读方向不受限：sparse 文件也可以作为读取目标（输出文件内容无所谓）
+    dst = tmp_path / "out.bin"
+    dst.write_bytes(b"\x3a\xff\x26\xed" + b"\x00" * 0xFC)
+    r = rawaddr.prepare("USER", 0x0, 0x100, str(dst), write=False)
+    assert r["args"][0] == "ro"
+
+
 def test_prepare_write_source_equal_to_size_ok(tmp_path):
     src = tmp_path / "exact.bin"
     src.write_bytes(b"x" * 0x100)

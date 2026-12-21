@@ -13,6 +13,8 @@
 import os
 import re
 
+from .sparse import is_sparse
+
 # 存储单元 → mtkclient --parttype。USER 区不传 --parttype（默认 user）。
 UNITS = {
     "USER": None,
@@ -63,6 +65,13 @@ def prepare(unit, start, size, filename, write=False, region_size=0):
     filename = os.path.abspath(filename)
     if write and not os.path.isfile(filename):
         raise ValueError("写入源文件不存在：%s" % filename)
+    # sparse 源文件写不得：落盘的是稀疏头/块元数据，不是分区应有的 raw 数据。
+    # 这里拦比 GUI 各页分别拦更可靠——裸写绕过 GPT，写坏哪一段都救不回来。
+    if write and is_sparse(filename):
+        raise ValueError(
+            "写入源文件是 Android sparse 镜像（%s）：\n"
+            "裸写会把稀疏元数据当成真实数据，目标区域直接损坏。"
+            "请先展开成 raw 再写入。" % filename)
     if write and os.path.getsize(filename) > size_i:
         raise ValueError("源文件（%d 字节）大于指定大小（%d 字节）"
                          % (os.path.getsize(filename), size_i))
