@@ -158,3 +158,19 @@ def test_backup_manifest_rejects_missing_file(win, tmp_path):
     with pytest.raises(backup.BackupError) as ei:
         win.tab_backup._write_manifest(str(tmp_path), sel)
     assert "boot_a" in str(ei.value)
+
+
+# ---------------- 刷写页：设备容量按 payload 的 A/B 名解析 ----------------
+# payload 用无后缀名（boot），设备 GPT 上是 boot_a/boot_b；容量校验必须按
+# 解析后的设备名取，否则取不到容量 = 不做校验。
+
+def test_flash_device_sizes_resolve_payload_ab_names(win, monkeypatch):
+    from ui import flash_plan as fp
+    page = win.tab_flash
+    page._items = fp.payload_items([
+        {"partition_name": "boot", "size_in_bytes": 0x1000}])
+    page._name_map = {"boot": "boot_a"}
+    monkeypatch.setattr(win.tab_part, "meta", {"boot_a": {"size": 0x2000}})
+
+    assert page._device_sizes() == {"boot": 0x2000}
+

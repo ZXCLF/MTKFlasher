@@ -357,7 +357,7 @@ def build_plan(pkg_dir: str, storage: str = "ufs"):
     return items, warnings
 
 
-def preflight(items, expanded=None, boot_sizes=None):
+def preflight(items, expanded=None, boot_sizes=None, device_sizes=None):
     """刷写前校验，返回 (errors, warnings)。
     errors 非空则拒绝刷写；warnings 仅提示。
     镜像存在、镜像 ≤ 分区大小、sparse 已展开、重复分区、boot 区镜像 ≤ 引导区容量。
@@ -365,10 +365,15 @@ def preflight(items, expanded=None, boot_sizes=None):
                尺寸校验针对展开后的镜像：sparse 原文件通常远小于 raw，只查原文件
                会让"展开后超出分区"漏网，引擎按分区 sectors 写时会静默截断。
     boot_sizes — 设备元数据（含 boot1_size/boot2_size）；缺项时按默认 4MB 并告警。
+    device_sizes — {清单里的分区名: 设备 GPT 上的容量}。有值时优先于 FlashItem.size
+               （那是 scatter 声明的值）：换包/跨机型救砖时 scatter 的分区可能比
+               本机分区大，只比 scatter 会让"超出设备分区"漏网，而引擎按设备分区
+               扇区数写、超出部分被静默截断。
     """
     errors, warnings = [], []
     expanded_paths = expanded if isinstance(expanded, dict) else {}
     expanded = set(expanded or ())
+    device_sizes = device_sizes or {}
     seen = set()
     for it in items:
         if not it.selected:
@@ -385,15 +390,16 @@ def preflight(items, expanded=None, boot_sizes=None):
         img_path = expanded_paths.get(it.name) or it.image
         if it.sparse and it.name not in expanded:
             errors.append("%s 是 sparse 镜像且未展开，无法直接刷写" % it.name)
+            continue
         elif not os.path.isfile(img_path):
             errors.append("%s 展开后的镜像不存在：%s" % (it.name, img_path))
             continue
+        img_size = os.path.getsize(img_path)
         # boot 区（preloader）走 wo 0x0 裸写、不 clamp 到引导区容量，镜像超过
         # 引导区实际大小会溢出覆盖相邻存储 => 硬砖。这是硬错误，直接拒绝刷写。
         # 引导区真实容量取实测值（boot1/boot2 各 4MB），与 scatter 标的
         # partition_size（常写 5MB）无关——后者不是硬件区真实容量。
         if it.parttype:
-            img_size = os.path.getsize(img_path)
             region_size = bk.preloader_region_size(boot_sizes, it.parttype)
             if not region_size:
                 region_size = bk.PRELOADER_REGION_SIZE
@@ -408,10 +414,16 @@ def preflight(items, expanded=None, boot_sizes=None):
         # 镜像(展开后)大于分区：引擎按设备 GPT 的分区 sectors 写，writeflash 里
         # 是 length = min(fsize, length) —— 超出的部分会被静默截断。这是数据损坏，
         # 必须当硬错误拒绝，而不是提示"请确认镜像正确"。
-        if it.size and os.path.getsize(img_path) > it.size:
+        # 先比设备侧真实容量：it.size 只是 scatter 声明的值，换包/换机型时不可信。
+        cap = 0 if it.parttype else int(device_sizes.get(it.name) or 0)
+        if cap and img_size > cap:
+            errors.append(
+                "%s 镜像（%d 字节）大于设备分区容量（%d 字节），超出部分会被静默"
+                "截断，已拒绝刷写" % (it.name, img_size, cap))
+        elif it.size and img_size > it.size:
             errors.append(
                 "%s 镜像（%d 字节）大于分区容量（%d 字节），超出部分会被静默截断，"
-                "已拒绝刷写" % (it.name, os.path.getsize(img_path), it.size))
+                "已拒绝刷写" % (it.name, img_size, it.size))
         if it.danger:
             warnings.append("%s：%s" % (it.name, it.danger))
     return errors, warnings

@@ -431,3 +431,27 @@ def test_payload_items_mark_onecode_partitions_dangerous():
     by = {i.name: i for i in items}
     assert by["nvram"].danger and by["nvram"].selected is False
     assert not by["boot"].danger and by["boot"].selected is True
+
+
+# ---------------- preflight：设备侧真实容量（H2 回归）----------------
+# FlashItem.size 是 scatter/payload 自己声明的值。换包、跨机型救砖时它可能比
+# 本机分区大；只比它会放行，而引擎按设备分区扇区数写、超出部分静默截断。
+
+def test_preflight_rejects_image_larger_than_device_partition(tmp_path):
+    img = tmp_path / "boot.img"
+    img.write_bytes(b"x" * 0x2000)
+    it = fp.FlashItem("boot", str(img), 0x1000000, False, None, "", set())
+    it.selected = True
+
+    errors, _ = fp.preflight([it], device_sizes={"boot": 0x1000})
+    assert any("设备分区容量" in e for e in errors), errors
+
+
+def test_preflight_allows_image_within_device_capacity(tmp_path):
+    img = tmp_path / "boot.img"
+    img.write_bytes(b"x" * 0x800)
+    it = fp.FlashItem("boot", str(img), 0x1000, False, None, "", set())
+    it.selected = True
+
+    errors, _ = fp.preflight([it], device_sizes={"boot": 0x1000})
+    assert not errors, errors

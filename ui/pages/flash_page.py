@@ -510,7 +510,8 @@ class FlashPage(QWidget):
                 return
 
         errors, warns = fp.preflight(self._items, expanded=expand_map,
-                                     boot_sizes=self.main.device_meta)
+                                     boot_sizes=self.main.device_meta,
+                                     device_sizes=self._device_sizes())
         # 只关心勾选项的 preflight 结果（build_commands 也只取勾选项）
         if errors:
             self.cleanup_temp()
@@ -585,6 +586,25 @@ class FlashPage(QWidget):
         if not meta:
             return None
         return set(meta.keys())
+
+    def _device_sizes(self):
+        """设备 GPT 上的分区容量，按「当前清单里的分区名」索引。
+
+        用于 preflight：清单里 BootItem.size 是 scatter/payload 自己声明的值，
+        换包或跨机型救砖时它可能比本机分区大，只比它会让"超出设备分区"漏网，
+        而引擎按设备分区扇区数写、超出部分被静默截断。
+        payload 的 A/B 名（boot）要先经 _name_map 解析成设备名（boot_a）。
+        """
+        meta = getattr(self.main.tab_part, "meta", None) or {}
+        out = {}
+        for it in self._items:
+            if it.parttype or it.logical:
+                continue
+            target = self._name_map.get(it.name, it.name)
+            size = int((meta.get(target) or {}).get("size") or 0)
+            if size:
+                out[it.name] = size
+        return out
 
     def _check_targets(self, sel):
         """提交前确认每个选中分区在设备 GPT 里存在。
@@ -799,7 +819,8 @@ class FlashPage(QWidget):
                 return
 
         errors, warns = fp.preflight(self._items, expanded=expand_map,
-                                     boot_sizes=self.main.device_meta)
+                                     boot_sizes=self.main.device_meta,
+                                     device_sizes=self._device_sizes())
         if errors:
             notify_error(self, "preflight 未通过", "\n".join(errors))
             self._set_busy(False)
