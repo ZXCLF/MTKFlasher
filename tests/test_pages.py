@@ -255,3 +255,27 @@ def test_flash_device_names_come_from_the_partition_page(win, monkeypatch):
 
     monkeypatch.setattr(win.tab_part, "meta", {})
     assert page._device_gpt_names() is None
+
+
+# ---------------- 端口监听：不能把 MediaTek 口打回第一个口 ----------------
+
+def test_port_monitor_keeps_the_mediatek_port_selected(win, monkeypatch):
+    """口号变化后重填下拉时，必须保住 refresh_ports 选中的 MediaTek 口。
+
+    旧实现重填后无条件 setCurrentIndex(0)，把刚选中的 MediaTek 口打回第一个口；
+    而口号漂移的时刻正是最容易连错串口的时刻。
+    """
+    page = win
+    ports = [("COM1", "USB Serial Port"),
+             ("COM7", "MediaTek PreLoader USB VCOM")]
+    monkeypatch.setattr(page, "_ports_now", lambda: ports)
+    monkeypatch.setattr(page, "busy", False)
+    page.cmb_mode.setCurrentIndex(1)      # COM 模式（触发一次 refresh_ports）
+    page._last_port_names = None
+
+    try:
+        page._port_monitor_tick()
+        assert page.cmb_port.currentData() == "COM7"
+    finally:
+        page.cmb_mode.setCurrentIndex(0)
+

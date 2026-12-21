@@ -628,26 +628,11 @@ class MainWindow(FluentWindow):
         names = [d for d, _x in ports]
         if getattr(self, "_last_port_names", None) == names:
             return   # 端口没变
-        old = self.cmb_port.currentData() or ""
         self._last_port_names = names
-        # 口号变化：重新填充，并优先保住/切到 MediaTek 口
+        # 口号变了就重填下拉。refresh_ports() 自己按"MediaTek/Preloader 优先"
+        # 选口并记日志，这里不要再 setCurrentIndex(0)：那会把刚选中的 MediaTek 口
+        # 打回第一个口，而口号漂移的时刻正是最容易连错串口的时刻。
         self.refresh_ports()
-        if names and (not old or old not in names):
-            for dev, desc in ports:
-                low = desc.lower()
-                if "mediatek" in low or "preloader" in low:
-                    self.append_log("[端口] 检测到 MediaTek 口：%s\n" % dev)
-                    break
-        else:
-            # 仅 COM：默认选第一个
-            if names:
-                self.cmb_port.setCurrentIndex(0)
-
-        self.cmb_port.blockSignals(False)
-        self.append_log("[端口] 已刷新，共 %d 项（模式：%s）\n"
-                        % (self.cmb_port.count(),
-                           self.cmb_mode.currentText()
-                           if hasattr(self, "cmb_mode") else "auto"))
 
     def _effective_port(self):
         """按连接模式算出实际传给 mtkclient 的端口。
