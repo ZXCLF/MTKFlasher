@@ -362,6 +362,29 @@ def test_backup_shutdown_sets_the_cancel_flag(win):
     assert page._cancel.is_set()
 
 
+def test_close_is_blocked_while_the_backup_hash_runs(win, monkeypatch):
+    """哈希期间关窗必须先确认：否则窗口销毁、QThread 仍在跑 -> PySide abort。"""
+    import ui.main as main_mod
+    from PySide6.QtGui import QCloseEvent
+
+    class _Worker:                    # 只满足 is_busy() / shutdown() 的接口
+        def wait(self, ms=0):
+            return True
+
+    asked = []
+    win.tab_backup._hash_worker = _Worker()
+    monkeypatch.setattr(main_mod, "confirm",
+                        lambda *a, **k: asked.append(a) or False)
+    ev = QCloseEvent()
+    try:
+        win.closeEvent(ev)
+    finally:
+        win.tab_backup._hash_worker = None
+
+    assert asked, "哈希在跑时必须弹确认"
+    assert not ev.isAccepted()
+
+
 def test_write_manifest_smoke_with_progress(win, tmp_path, monkeypatch):
     """_write_manifest 的调用签名与 _backup_done 的 lambda 一致（端到端冒烟）。
 

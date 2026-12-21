@@ -773,10 +773,13 @@ class MainWindow(FluentWindow):
 
     # ---------------- 退出清理：避免 QThread 在运行中被销毁导致 abort
     def closeEvent(self, event):
-        # 页面级本地任务（super 合成 / payload 解包 / sparse 展开）不经过
-        # MtkServerSession，必须单独收尾；否则关窗时 QThread 仍在运行，
-        # PySide6 会直接 abort，并可能遗留 lpmake/python 子进程。
-        pages = [p for p in (getattr(self, "tab_super", None),
+        # 页面级本地任务（备份 SHA256 校验 / super 合成 / payload 解包 /
+        # sparse 展开）不经过 MtkServerSession，必须单独收尾；否则关窗时 QThread
+        # 仍在运行，PySide6 会直接 abort，并可能遗留 lpmake/python 子进程。
+        # 备份页尤其容易漏：哈希时 self.busy 是 False（序列已结束），只有它自己的
+        # is_busy() 知道后台还在跑，以前没列进来就等于关窗即崩。
+        pages = [p for p in (getattr(self, "tab_backup", None),
+                             getattr(self, "tab_super", None),
                              getattr(self, "tab_payload", None),
                              getattr(self, "tab_lk", None),
                              getattr(self, "tab_flash", None)) if p is not None]
@@ -785,7 +788,8 @@ class MainWindow(FluentWindow):
         server_busy = (srv is not None and srv.isRunning() and self.busy)
         if page_busy or server_busy:
             ok = confirm(self, "任务正在运行",
-                         "有任务正在进行（如 super 合成、payload 解包、读写分区）。\n"
+                         "有任务正在进行（如备份 SHA256 校验、super 合成、"
+                         "payload 解包、读写分区）。\n"
                          "关闭窗口会中止该任务，确定退出吗？",
                          yes="中止任务并退出", cancel="取消")
             if not ok:
