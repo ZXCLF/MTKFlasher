@@ -332,18 +332,24 @@ class Session(object):
             except Exception:
                 size = 0
             self.partition_sizes[name] = size
+            offset = int(m.group(2), 16)
+            part_type = m.group(6) or ""
             self.partition_meta[name] = {
                 "name": name,
-                "offset": int(m.group(2), 16),
+                "offset": offset,
                 "size": size,
                 "flags": int(m.group(4), 16) if m.group(4) else 0,
                 "uuid": m.group(5) or "",
-                "type": m.group(6) or "",
+                "type": part_type,
             }
             if len(self.partitions) < 512:
                 self.partitions.append(name)
             self._set("gpt", "running", "已解析 %d 个分区" % self.partition_count)
-            return {"type": "partition", "name": name, "count": self.partition_count}
+            # 事件带上 offset/size/type：UI 靠它流式填表（缺了就是 0x0 / 0 B），
+            # 也靠它当场拿到该分区的大小（按名擦除的扇区数要用）。
+            return {"type": "partition", "name": name,
+                    "count": self.partition_count,
+                    "offset": offset, "size": size, "part_type": part_type}
 
         m = RE_DUMP.search(s)
         if m:

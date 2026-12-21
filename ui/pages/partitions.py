@@ -194,10 +194,16 @@ class PartitionPage(QWidget):
         item.setCheckState(Qt.Unchecked)
         self.table.setItem(row, 0, item)
         self.table.setItem(row, 1, QTableWidgetItem(name))
-        self.table.setItem(row, 2, QTableWidgetItem("0x%x" % ev.get("offset", 0)))
-        self.table.setItem(row, 3, QTableWidgetItem(hsize(ev.get("size", 0))))
-        self.table.setItem(row, 4, QTableWidgetItem(""))
-        self.meta[name] = ev
+        offset = int(ev.get("offset") or 0)
+        size = int(ev.get("size") or 0)
+        part_type = ev.get("part_type", "")
+        self.table.setItem(row, 2, QTableWidgetItem("0x%x" % offset))
+        self.table.setItem(row, 3, QTableWidgetItem(hsize(size)))
+        self.table.setItem(row, 4, QTableWidgetItem(part_type))
+        # 存成和 session.partition_meta 同形的字典：流式期间用户就能按名写/擦，
+        # 那些路径读的是 meta[name]["size"]，存事件本身会拿不到。
+        self.meta[name] = {"name": name, "offset": offset, "size": size,
+                           "type": part_type}
         self.lbl_count.setText("共 %d 个分区" % self.table.rowCount())
         # 流式新增行后按当前搜索词过滤，避免搜索状态下新行破坏过滤视图
         self._apply_filter()

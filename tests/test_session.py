@@ -299,3 +299,20 @@ def test_begin_command_resets_the_partition_table():
     assert s.partition_sizes == {}
     assert s.partition_count == 0
     assert s.device["chip"] == chip
+
+
+def test_partition_event_carries_offset_and_size():
+    """流式事件必须带 offset/size/type（真实日志行）。
+
+    曾经事件只有 name/count：分区表页在解析过程中整列显示 0x0 / 0 B，
+    而 self.meta 被存成不含 size 的字典，流式期间按名擦除会拿不到扇区数。
+    """
+    s = sess.Session(kind="connect")
+    events = s.feed(
+        "misc:                Offset 0x0000000000008000, "
+        "Length 0x0000000000080000, Flags 0x0000000000000000, "
+        "UUID 00000000-39c2-4488-b09b-00cb43c9ccd4, Type EFI_BASIC_DATA\n")
+    ev = next(e for e in events if e["type"] == "partition")
+    assert ev["offset"] == 0x8000
+    assert ev["size"] == 0x80000
+    assert ev["part_type"] == "EFI_BASIC_DATA"

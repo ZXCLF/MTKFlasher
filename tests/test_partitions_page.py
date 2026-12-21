@@ -116,3 +116,20 @@ def test_slot_detection_refuses_after_a_failed_read(win, monkeypatch):
 
     assert page._active_slot == ""
     assert errors and "槽位" in errors[0]
+
+
+def test_streamed_partition_row_shows_real_size(win):
+    """流式解析期间的行要显示真实偏移/大小/类型，并存入同形的 meta。"""
+    page = win.tab_part
+    page.meta = {}
+    page.table.setRowCount(0)
+
+    page.on_partition({"type": "partition", "name": "misc", "count": 1,
+                       "offset": 0x40000, "size": 0x80000,
+                       "part_type": "EFI_BASIC_DATA"})
+
+    assert page.table.item(0, 2).text() == "0x40000"
+    assert page.table.item(0, 3).text() == "512.00 KB"
+    assert page.table.item(0, 4).text() == "EFI_BASIC_DATA"
+    assert page.meta["misc"] == {"name": "misc", "offset": 0x40000,
+                                 "size": 0x80000, "type": "EFI_BASIC_DATA"}
