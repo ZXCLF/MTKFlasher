@@ -8,7 +8,7 @@ vendored 的 `mtkclient/`。用户可见文档见 `README.md`，这里只写容�
 没有 linter / 类型检查 / CI，唯一的验证是 pytest 与 `--selftest`：
 
 ```bash
-.venv/bin/python -m pytest          # 全量，约 5 秒（当前 335 passed / 14 skipped）
+.venv/bin/python -m pytest          # 全量，约 5 秒（当前 337 passed / 14 skipped）
 .venv/bin/python main.py --selftest # 无界面冒烟：解析器断言 + 打印设备/分区/步骤
 ```
 
@@ -86,3 +86,6 @@ GUI 不直接调 mtkclient 的 API，而是起 `mtk.py server` 子进程并复�
 - 多个互不相关的改动分开提交；除非用户明确要求，不要 push。
 - 涉及 `mtkclient/` 的改动要单独成提交，正文写清改了上游的哪一处（目前只有
   server 协议与 DA boot 区容量两处本地改动）。
+- 升版本要同时改 `pyproject.toml` 的 `version` 与 `ui/config.py` 的 `APP_VERSION`：
+  前者是打包/发布的权威值，后者供窗口标题显示（冻结后读不到 pyproject），
+  `tests/test_config.py` 会校验两者一致。

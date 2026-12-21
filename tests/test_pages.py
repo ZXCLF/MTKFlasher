@@ -130,3 +130,9 @@ def test_restore_asks_when_partition_offsets_differ(win, tmp_path, monkeypatch):
     assert asked, "start_lba 不一致时必须让用户确认"
     assert "布局" in str(asked[0][1])
     assert "已取消" in page.lbl_restore.text()
+
+
+def test_window_title_shows_version(win):
+    """标题栏要带版本号：用户反馈问题时能直接读出跑的哪个版本。"""
+    from ui import config
+    assert config.APP_VERSION in win.windowTitle()

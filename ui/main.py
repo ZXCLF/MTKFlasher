@@ -72,7 +72,7 @@ class MainWindow(FluentWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MTKFlasher")
+        self.setWindowTitle("MTKFlasher v%s" % config.APP_VERSION)
         self.resize(1180, 820)
         self.setMinimumSize(980, 640)
 

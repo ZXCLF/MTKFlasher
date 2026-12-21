@@ -158,4 +158,21 @@ def test_frozen_branch_resolves_data_next_to_exe(tmp_path, monkeypatch):
         expected_py = "python.exe" if os.name == "nt" else "python"
         assert reloaded.PYTHON_EXE == str(internal / expected_py)
     finally:
+        # 必须先还原 sys 再重载：monkeypatch 的还原发生在测试返回之后，此时 sys.frozen
+        # 仍是 True，直接 reload 会让 ui.config 一直停在冻结状态，污染后续用例。
+        monkeypatch.undo()
         importlib.reload(config)      # 恢复源码模式，避免污染其它测试
+
+
+# ---------------- 版本号 ----------------
+
+def test_app_version_matches_pyproject():
+    """窗口标题显示的版本必须与打包用的版本一致。
+
+    APP_VERSION 是界面显示用的常量（冻结后读不到 pyproject），pyproject 是打包与
+    发布的权威值。两处漂移过一次就再也说不清用户跑的是哪个版本，所以用测试锁住。
+    """
+    import tomllib
+    with open(os.path.join(config.BASE, "pyproject.toml"), "rb") as f:
+        declared = tomllib.load(f)["project"]["version"]
+    assert config.APP_VERSION == declared
