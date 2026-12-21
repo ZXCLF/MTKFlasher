@@ -25,8 +25,10 @@ from .. import theme
 from ..util import hsize
 import lk_patch as lk
 
-# 结果码 → 表格显示文字（PR_FAIL 及任何未知值都显示"失败"）
+# 结果码 → 表格显示文字（PR_FAIL 及任何未知值都显示"失败"）。
+# PR_OK 分两种说法：分析（dry-run）没写文件，不能说"已修补"。
 _STATUS = {lk.PR_OK: "已修补", lk.PR_ALREADY: "已存在", lk.PR_SKIP: "跳过"}
+_STATUS_DRY = {**_STATUS, lk.PR_OK: "可修补"}
 
 
 class LkPatchWorker(QThread):
@@ -289,7 +291,7 @@ class LkPage(QWidget):
 
     def _on_done(self, rc, log, stats, written, write=False):
         self._append(log)
-        self._fill(stats)
+        self._fill(stats, write=write)
         ok = sum(1 for s in stats if s[3] == lk.PR_OK)
         already = sum(1 for s in stats if s[3] == lk.PR_ALREADY)
         if written:
@@ -333,12 +335,16 @@ class LkPage(QWidget):
         return ""
 
     # ---------------- 展示
-    def _fill(self, stats):
+    def _fill(self, stats, write=True):
+        """填命中表。write=False（分析）时状态列说"可修补"，因为文件没写。"""
         self.table.setRowCount(0)
+        status = _STATUS if write else _STATUS_DRY
+        self.table.setHorizontalHeaderItem(
+            0, QTableWidgetItem("状态" if write else "状态（分析）"))
         for name, desc, at, result in stats:
             row = self.table.rowCount()
             self.table.insertRow(row)
-            cells = [_STATUS.get(result, "失败"), name,
+            cells = [status.get(result, "失败"), name,
                      ("0x%x" % at) if at else "-", desc]
             for col, val in enumerate(cells):
                 self.table.setItem(row, col, QTableWidgetItem(val))

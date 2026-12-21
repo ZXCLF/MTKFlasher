@@ -4,7 +4,7 @@
 覆盖不弹窗、不碰设备的纯状态逻辑：勾选 → 类别位、输出路径推导、容器识别
 文案、命中表的状态映射、结果状态机的全部分支，以及"缺输入/缺勾选/用户取消"
 时不启动后台任务。最后一条用真实返回形状驱动后台线程，验证"命中但写盘失败"
-不会被报成"分析完成"。
+不会被报成"分析完成"，分析模式的状态列也不会说成"已修补"。
 
 真实修补由 tests/test_lk_patch.py 覆盖，这里只管页面的接线。
 """
@@ -105,6 +105,21 @@ def test_fill_maps_status_and_address(win):
         ["已修补", "已存在", "跳过", "失败"]
     assert page.table.item(0, 2).text() == "0x61b64"
     assert page.table.item(2, 2).text() == "-"      # 地址 0 显示占位符
+
+
+def test_fill_in_analysis_mode_does_not_claim_patched(win):
+    # 分析不写文件：PR_OK 只能说"可修补"，表头也要点明是分析结果
+    page = win.tab_lk
+    page._fill([("全局状态读取", "desc", 0x61B64, lk.PR_OK),
+                ("锁定状态检查", "desc", 0x12744, lk.PR_ALREADY),
+                ("某修补项", "desc", 0, lk.PR_FAIL)], write=False)
+    assert [page.table.item(r, 0).text() for r in range(3)] == \
+        ["可修补", "已存在", "失败"]
+    assert page.table.horizontalHeaderItem(0).text() == "状态（分析）"
+
+    page._fill([("全局状态读取", "desc", 0x61B64, lk.PR_OK)])
+    assert page.table.item(0, 0).text() == "已修补"
+    assert page.table.horizontalHeaderItem(0).text() == "状态"
 
 
 def test_patch_refuses_without_image(win, monkeypatch):
@@ -210,6 +225,7 @@ def test_done_analysis_mode_stays_analysis(page):
     p._on_done(0, "log", [("全局状态读取", "d", 0x61B64, lk.PR_OK)], "",
                write=False)
     assert p.lbl_status.text() == "分析完成：1 处可修补"
+    assert p.table.item(0, 0).text() == "可修补"
 
 
 def test_done_already_patched(page):
