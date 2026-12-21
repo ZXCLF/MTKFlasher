@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
 """LK 修补页的离线回归（offscreen）。
 
-只覆盖不弹窗、不碰设备的纯状态逻辑：勾选 → 类别位、输出路径推导、容器识别
-文案、命中表的状态映射，以及"缺输入/缺勾选/用户取消"时不启动后台任务。
+覆盖不弹窗、不碰设备的纯状态逻辑：勾选 → 类别位、输出路径推导、容器识别
+文案、命中表的状态映射、结果状态机的全部分支，以及"缺输入/缺勾选/用户取消"
+时不启动后台任务。最后一条用真实返回形状驱动后台线程，验证"命中但写盘失败"
+不会被报成"分析完成"。
 
 真实修补由 tests/test_lk_patch.py 覆盖，这里只管页面的接线。
 """
+import os
 import struct
 
 import pytest
@@ -13,6 +16,18 @@ import pytest
 pytest.importorskip("PySide6")
 
 import lk_patch as lk
+
+
+@pytest.fixture(scope="module")
+def app():
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(scope="module")
+def win(app):
+    from ui.main import MainWindow
+    return MainWindow()
 
 
 def _container(entries, total):
@@ -38,7 +53,7 @@ def test_categories_map_to_script_bits(win):
     assert page._cats() == 3
 
     page.chk_wp.setChecked(True)
-    # 第三项是 8 不是 4：脚本里位 4（值 3 之后那个）没有含义
+    # 第三项是位 8 而不是 4：脚本只认 1 / 2 / 8，4 没有含义
     assert page._cats() == 11
 
     for c in (page.chk_lock, page.chk_orange, page.chk_wp):
@@ -130,3 +145,138 @@ def test_patch_cancel_does_not_start_worker(win, monkeypatch, tmp_path):
     page._patch()
     assert page._worker is None
     assert not (tmp_path / "lk_patched.img").exists()
+
+
+# ---------------- 结果状态机 ----------------
+
+class _FakeMain:
+    def __init__(self):
+        self.lines = []
+
+    def append_log(self, text):
+        self.lines.append(text)
+
+
+@pytest.fixture
+def page(monkeypatch):
+    """独立页面 + 捕获通知，避免 InfoBar 在 offscreen 下真的去建窗口。"""
+    import ui.pages.lk_page as lp
+    got = []
+    monkeypatch.setattr(lp, "notify_success",
+                        lambda *a, **k: got.append(("success",) + a[1:]))
+    monkeypatch.setattr(lp, "notify_warning",
+                        lambda *a, **k: got.append(("warning",) + a[1:]))
+    monkeypatch.setattr(lp, "notify_error",
+                        lambda *a, **k: got.append(("error",) + a[1:]))
+    p = lp.LkPage(_FakeMain())
+    p.in_out.setText("/tmp")
+    return p, got
+
+
+def test_done_reports_written_file(page):
+    p, got = page
+    p._on_done(0, "log", [("全局状态读取", "d", 0x61B64, lk.PR_OK)],
+               "/tmp/lk_patched.img", write=True)
+    assert p.lbl_status.text() == "已生成：lk_patched.img"
+    assert got and got[0][0] == "success"
+
+
+def test_done_write_failure_is_not_reported_as_analysis(page):
+    # process_file 写盘失败返回 rc=1 但 ok>0：页面不能报"分析完成"
+    p, got = page
+    p._on_done(1, "错误: 无法写入输出文件: /tmp/lk_patched.img\n",
+               [("全局状态读取", "d", 0x61B64, lk.PR_OK),
+                ("锁定状态检查", "d", 0x12744, lk.PR_OK)],
+               "", write=True)
+    assert p.lbl_status.text() == "写盘失败，未生成镜像"
+    assert got and got[0][0] == "error"
+    assert "无法写入输出文件" in got[0][2], "失败原因要进提示，不能只在日志框里"
+    assert any("写盘失败" in line for line in p.main.lines), "失败要落到主窗口日志"
+
+
+def test_done_read_failure_keeps_the_engine_reason(page):
+    # 读输入失败同样落在"命中但没产出文件"：提示里要带上引擎给的原因
+    p, got = page
+    p._on_done(1, "错误: 无法读取文件: /tmp/lk.img\n",
+               [("全局状态读取", "d", 0x61B64, lk.PR_OK)], "", write=True)
+    assert p.lbl_status.text() == "写盘失败，未生成镜像"
+    assert got and got[0][0] == "error"
+    assert "无法读取文件" in got[0][2]
+
+
+def test_done_analysis_mode_stays_analysis(page):
+    # 分析模式（write=False）有命中：保持"分析完成"，表格也不能说"已修补"
+    p, _got = page
+    p._on_done(0, "log", [("全局状态读取", "d", 0x61B64, lk.PR_OK)], "",
+               write=False)
+    assert p.lbl_status.text() == "分析完成：1 处可修补"
+
+
+def test_done_already_patched(page):
+    p, _got = page
+    p._on_done(1, "log", [("全局状态读取", "d", 0x61B64, lk.PR_ALREADY)],
+               "", write=True)
+    assert p.lbl_status.text() == "镜像已修补过，无需重复修补"
+
+
+def test_done_unsupported_image_warns(page):
+    p, got = page
+    p._on_done(1, "log", [("免授权深刷", "镜像不含 bl2_ext 分区 (跳过)",
+                          0, lk.PR_SKIP)], "", write=True)
+    assert p.lbl_status.text() == "未找到可修补的特征"
+    assert got and got[0][0] == "warning"
+
+
+def _pump():
+    """等后台线程结束并让排队到主线程的 done/finished 信号真正执行。
+
+    QThread.wait() 只阻塞线程本身，槽函数要等主线程跑一轮事件循环。
+    """
+    from PySide6.QtCore import QCoreApplication
+    app = QCoreApplication.instance()
+    for _ in range(3):
+        app.processEvents()
+        QCoreApplication.sendPostedEvents()
+
+
+def test_worker_reports_written_only_when_write_succeeded(page, monkeypatch,
+                                                          tmp_path):
+    # worker 的 written 判定：write and rc==0 才回传路径。用真实返回形状驱动，
+    # 不依赖"碰巧能修补的镜像"，也不会碰文件对话框。
+    p, _got = page
+    img = tmp_path / "lk.img"
+    img.write_bytes(b"\x00" * 4096)
+    p._img = str(img)
+    calls = []
+
+    def fake(path, cats, write=True, stats_out=None, out_path=None):
+        calls.append((path, write, out_path))
+        stats_out.append(("全局状态读取", "d", 0x61B64, lk.PR_OK))
+        if not write:
+            return 0, 1, 0, 0, 0
+        if out_path and os.path.isdir(os.path.dirname(out_path)):
+            with open(out_path, "wb") as f:
+                f.write(b"x")
+            return 0, 1, 0, 0, 0
+        return 1, 1, 0, 0, 0
+
+    monkeypatch.setattr(lk, "process_file", fake)
+
+    p._run(write=False)
+    p._worker.wait(10000)
+    _pump()
+    assert calls[-1][1] is False and calls[-1][2] is None, "分析模式不传输出路径"
+
+    p.in_out.setText(str(tmp_path))
+    p._run(write=True)
+    p._worker.wait(10000)
+    _pump()
+    assert (tmp_path / "lk_patched.img").exists()
+    assert p.lbl_status.text() == "已生成：lk_patched.img"
+
+    # 输出目录不可写 -> rc=1，页面必须报写盘失败而不是"分析完成"
+    p.in_out.setText(str(tmp_path / "no-such-dir"))
+    p._run(write=True)
+    p._worker.wait(10000)
+    _pump()
+    assert p.lbl_status.text() == "写盘失败，未生成镜像"

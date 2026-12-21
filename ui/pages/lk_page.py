@@ -274,7 +274,10 @@ class LkPage(QWidget):
         self.table.setRowCount(0)
         self.lbl_status.setText("正在修补…" if write else "分析中…")
         w = LkPatchWorker(self._img, cats, write, out, parent=self)
-        w.done.connect(self._on_done)
+        # 结果分支要区分"分析"与"修补并保存"：同样 rc=1，分析模式是没命中特征，
+        # 写入模式是写盘失败，混在一起会把失败报成"分析完成"。
+        w.done.connect(lambda rc, log, stats, written: self._on_done(
+            rc, log, stats, written, write))
         w.finished.connect(self._on_finished)
         self._worker = w
         self._set_busy(True)
@@ -284,7 +287,7 @@ class LkPage(QWidget):
         self._worker = None
         self._set_busy(False)
 
-    def _on_done(self, rc, log, stats, written):
+    def _on_done(self, rc, log, stats, written, write=False):
         self._append(log)
         self._fill(stats)
         ok = sum(1 for s in stats if s[3] == lk.PR_OK)
@@ -296,6 +299,22 @@ class LkPage(QWidget):
                            % (os.path.basename(written), ok))
         elif rc < 0:
             self.lbl_status.setText("运行出错")
+        elif write and ok:
+            # 有命中却没产出文件：读或写失败。process_file 对这两种都返回 rc=1，
+            # 而 ok>0，若按分析模式处理就会报成"分析完成：N 处可修补"。
+            try:
+                out = self._out_path()
+            except OSError:
+                out = self.in_out.text().strip()
+            self.lbl_status.setText("写盘失败，未生成镜像")
+            reason = self._last_error(log)
+            notify_error(self, "未能写出镜像",
+                         "命中 %d 处修补，但没有生成镜像。\n%s\n"
+                         "日志里有失败原因，可换一个可写的输出目录后重试。"
+                         % (ok, reason or "引擎未给出错误行。"))
+            self.main.append_log(
+                "[LK] 写盘失败：%s（%d 处命中，%s）\n"
+                % (out, ok, reason or "无错误行"))
         elif ok:
             self.lbl_status.setText("分析完成：%d 处可修补" % ok)
         elif already:
@@ -304,6 +323,14 @@ class LkPage(QWidget):
             self.lbl_status.setText("未找到可修补的特征")
             notify_warning(self, "未命中",
                            "没有找到可修补的特征，可能是不支持的镜像。")
+
+    @staticmethod
+    def _last_error(log):
+        """取引擎报告里的最后一条错误行，作为失败提示的细节。"""
+        for line in reversed((log or "").splitlines()):
+            if "错误" in line or "失败" in line:
+                return line.strip()
+        return ""
 
     # ---------------- 展示
     def _fill(self, stats):
