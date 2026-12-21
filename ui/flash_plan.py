@@ -33,10 +33,26 @@ except Exception:  # pragma: no cover - 打包/路径异常时延迟到调用处
 # 说明：scatter 的 is_download 只表示"官方刷机会写它"，不代表"对二手设备安全"。
 #   userdata      — 刷=清用户数据（等同恢复出厂）
 #   oplusreserve2 — 一机一码防回滚计数，刷错可能锁死
+# 注意：这里只补 flash 场景特有的两条语义，危险分区的权威名单仍是
+# backup.danger_reason()，见 _danger()。
 DANGEROUS = {
     "userdata": "刷写会清空用户数据（等同恢复出厂），不可恢复",
     "oplusreserve2": "一机一码防回滚计数分区，刷错可能导致系统锁死",
 }
+
+
+def _danger(name):
+    """单个分区刷写的危险原因（空串 = 可以默认勾选）。
+
+    权威来源是 backup.firmware_danger_reason()：它等于 danger_reason()（引导链 /
+    基带射频 / 一机一码 / 槽位结构）去掉引导链——boot/lk/vbmeta 写错也开不了机，
+    但刷固件包本来就要写它们。DANGEROUS 只补两条 flash 特有语义。
+    曾经本页只查 DANGEROUS，于是固件包把 nvram/persist/seccfg 标成
+    is_download=true 时它们会被默认勾选、且只弹普通确认——README 承诺的
+    "危险分区默认不勾"在这一页不成立。
+    """
+    return DANGEROUS.get(name, "") or bk.firmware_danger_reason(name)
+
 
 # super 单独处理（需 oplus_super_packer 先合成 super.img，且 is_download=False）
 SUPER_NAME = "super"
@@ -126,9 +142,10 @@ def payload_items(parts):
     for p in parts:
         name = p.get("partition_name") or ""
         logical = is_logical(name)
-        # 逻辑分区标 LOGICAL_DANGER；非逻辑分区也查 DANGEROUS（userdata 刷了清数据等），
-        # 让 payload 与 scatter 两条路径对危险分区的处理一致：默认不勾 + 标 danger。
-        danger = LOGICAL_DANGER if logical else DANGEROUS.get(name, "")
+        # 逻辑分区标 LOGICAL_DANGER；非逻辑分区也走 _danger()（userdata 刷了清数据、
+        # nvram/persist/seccfg 一机一码等），让 payload 与 scatter 两条路径口径一致：
+        # 默认不勾 + 标 danger。
+        danger = LOGICAL_DANGER if logical else _danger(name)
         it = FlashItem(
             name, "", int(p.get("size_in_bytes") or 0),
             sparse=False, parttype=None,
@@ -306,7 +323,7 @@ def build_plan(pkg_dir: str, storage: str = "ufs"):
 
         sparse = is_sparse(image)
         parttype = _parttype_for(e.region)
-        danger = DANGEROUS.get(name, "")
+        danger = _danger(name)
 
         # sparse 镜像默认不勾（须先展开成 raw 才能 w，UI 提示用户先转换）
         # preloader 默认不勾（走分区表页的激活槽检测 + 选槽写入更安全）

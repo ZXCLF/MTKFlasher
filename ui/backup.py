@@ -92,8 +92,8 @@ CATEGORY_LABEL = {
 
 # ---------------- 写/擦危险分区（确认级别，非默认勾选口径）----------------
 # 这里回答的是"单独写或擦这个分区，会不会不可逆地毁掉设备"，只用于决定弹哪种
-# 确认框（分区表页的写/擦），不参与备份分组，也不参与固件包默认勾选
-# （后者是 flash_plan.DANGEROUS，回答的是另一个问题：固件刷写该不该默认带上它）。
+# 确认框（分区表页的写/擦），不参与备份分组。固件包"默认不勾"用的是另一个
+# 口径：firmware_danger_reason()（= 本名单去掉引导链），由 flash_plan 调用。
 # 键为不含 _a/_b 槽后缀的基名，匹配经 _slot_base 归一化。
 _R_BOOT = "引导链分区：写错或写入不完整会导致设备无法启动"
 _R_RF = "基带/射频校准：覆盖后可能丢 IMEI、无信号或 MAC 变化，固件包无法恢复"
@@ -129,6 +129,28 @@ DANGER_WRITE = {
 def danger_reason(name):
     """返回单独写/擦该分区的危险原因；空串 = 可当普通分区处理。"""
     return DANGER_WRITE.get(_slot_base(name).lower(), "")
+
+
+# 刷固件包时「写它们是刷机的目的、不属于不可逆丢数据」的引导链分区。
+# 它们仍在 DANGER_WRITE 里（单独写/擦要弹危险确认），但固件包本来就该写它们；
+# 若也默认不勾，"刷整包"就变成要逐条勾 boot/lk/vbmeta，没人会这么用。
+FIRMWARE_BOOT_CHAIN = frozenset({
+    "preloader", "lk", "bootloader", "boot", "init_boot", "vendor_boot",
+    "recovery", "dtbo", "tee", "tee1", "tee2", "gz", "md1img", "spmfw",
+    "scp", "ssp", "mcupm", "vbmeta", "vbmeta_system", "vbmeta_vendor",
+})
+
+
+def firmware_danger_reason(name):
+    """刷固件包时该分区是否「绝不该被固件包版本覆盖」（空串 = 可以默认勾选）。
+
+    与 danger_reason() 只差一条：引导链分区（boot/lk/vbmeta/md1img…）排除在外。
+    剩下的 nvram/persist/seccfg/oplusreserve*/misc 存一机一码与 A/B 槽位状态，
+    用固件包版本覆盖即不可逆丢失（丢 IMEI、丢校准、启动到错槽），必须默认不勾。
+    """
+    if _slot_base(name).lower() in FIRMWARE_BOOT_CHAIN:
+        return ""
+    return danger_reason(name)
 
 
 class BackupError(Exception):

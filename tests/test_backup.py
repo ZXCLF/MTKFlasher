@@ -315,6 +315,27 @@ def test_danger_reason_empty_for_ordinary_partitions():
         assert bk.danger_reason(name) == ""
 
 
+# ---------------- firmware_danger_reason（flash 页口径）----------------
+# 刷写页用它决定"固件包里这一项要不要默认勾选"：= danger_reason() 去掉引导链。
+
+def test_firmware_boot_chain_is_subset_of_danger_write():
+    # 引导链例外项必须都还在 DANGER_WRITE 里（单独写/擦仍要弹危险确认）
+    assert bk.FIRMWARE_BOOT_CHAIN <= set(bk.DANGER_WRITE)
+
+
+def test_firmware_danger_reason_excludes_boot_chain():
+    for name in ("boot_a", "lk", "vbmeta", "dtbo", "md1img"):
+        assert bk.danger_reason(name), name          # 单独写仍危险
+        assert bk.firmware_danger_reason(name) == "", name
+
+
+def test_firmware_danger_reason_keeps_identity_partitions():
+    # 一机一码 / 基带射频 / 槽位结构：固件包版本覆盖即不可逆丢失
+    for name in ("nvram", "nvdata_a", "persist", "seccfg", "frp", "proinfo",
+                 "oplusreserve2", "misc", "flashinfo"):
+        assert bk.firmware_danger_reason(name), name
+
+
 # ---------------- safe_stem ----------------
 
 def test_safe_stem_blocks_traversal():

@@ -342,3 +342,92 @@ def test_preloader_items_carry_parttype(tmp_path):
     args, _label = steps[0]
     assert args[:2] == ["wo", "0x0"]          # 走裸写，不按名 w
     assert "--parttype" in args and "boot1" in args
+
+
+# ---------------- 危险分区：与 backup.danger_reason() 同口径（H1 回归）----------------
+# 固件包把一机一码分区标成 is_download=true 时（官方刷机工具确实会写它们），
+# 本页必须仍然默认不勾、并带危险原因。曾经这里只查自己的 DANGEROUS 名单
+# （userdata / oplusreserve2），nvram/persist/seccfg 会被默认勾选且只弹普通确认。
+
+_SCATTER_ONE_TPL = """<?xml version="1.0" encoding="UTF-8"?>
+<scatter>
+  <partition_index name="SYS0">
+    <partition_name>pgpt</partition_name>
+    <file_name>NONE</file_name>
+    <is_download>false</is_download>
+    <linear_start_addr>0x0</linear_start_addr>
+    <physical_start_addr>0x0</physical_start_addr>
+    <partition_size>0x8000</partition_size>
+    <region>UFS_LU2</region>
+    <storage>HW_STORAGE_UFS</storage>
+    <operation_type>INVISIBLE</operation_type>
+    <is_reserved>false</is_reserved>
+  </partition_index>
+  <partition_index name="SYS1">
+    <partition_name>sgpt</partition_name>
+    <file_name>NONE</file_name>
+    <is_download>false</is_download>
+    <linear_start_addr>0xFFFF0000</linear_start_addr>
+    <physical_start_addr>0xFFFF0000</physical_start_addr>
+    <partition_size>0x8000</partition_size>
+    <region>UFS_LU2</region>
+    <storage>HW_STORAGE_UFS</storage>
+    <operation_type>INVISIBLE</operation_type>
+    <is_reserved>false</is_reserved>
+  </partition_index>
+  <partition_index name="SYS2">
+    <partition_name>{name}</partition_name>
+    <file_name>{name}.img</file_name>
+    <is_download>true</is_download>
+    <linear_start_addr>0x100000</linear_start_addr>
+    <physical_start_addr>0x100000</physical_start_addr>
+    <partition_size>0x1000000</partition_size>
+    <region>UFS_LU2</region>
+    <storage>HW_STORAGE_UFS</storage>
+    <operation_type>UPDATE</operation_type>
+    <is_reserved>false</is_reserved>
+  </partition_index>
+</scatter>
+"""
+
+
+def _one_partition_package(base, name):
+    """合成一个只含 name 一个 is_download=true 分区的固件包。"""
+    images = base / "IMAGES"
+    images.mkdir(parents=True)
+    (images / "scatter.xml").write_text(
+        _SCATTER_ONE_TPL.format(name=name), encoding="utf-8")
+    (images / ("%s.img" % name)).write_bytes(b"x" * 0x1000)
+    return str(base)
+
+
+def test_onecode_partition_marked_download_is_not_selected(tmp_path):
+    # nvram/persist/seccfg 存一机一码数据：即使固件包声明 is_download=true，
+    # 也必须默认不勾（用固件包版本覆盖 = 丢 IMEI/校准/防回滚计数）。
+    for name in ("nvram", "persist", "seccfg", "misc"):
+        items, _ = fp.build_plan(_one_partition_package(tmp_path / name, name),
+                                 storage="ufs")
+        it = next(i for i in items if i.name == name)
+        assert it.danger, "%s 必须带危险原因" % name
+        assert it.selected is False, "%s 不能默认勾选" % name
+
+
+def test_bootchain_partition_marked_download_stays_selected(tmp_path):
+    # 反向护栏：boot/lk/vbmeta 写错也开不了机，但刷固件包本来就要写它们。
+    # 若把它们也默认不勾，"刷整包"就得逐条手勾，等于把主流程搞坏。
+    for name in ("boot", "lk", "vbmeta"):
+        items, _ = fp.build_plan(_one_partition_package(tmp_path / name, name),
+                                 storage="ufs")
+        it = next(i for i in items if i.name == name)
+        assert not it.danger, "%s 不该在刷写页被默认排除" % name
+        assert it.selected is True, name
+
+
+def test_payload_items_mark_onecode_partitions_dangerous():
+    items = fp.payload_items([
+        {"partition_name": "nvram", "size_in_bytes": 0x1000},
+        {"partition_name": "boot", "size_in_bytes": 0x1000},
+    ])
+    by = {i.name: i for i in items}
+    assert by["nvram"].danger and by["nvram"].selected is False
+    assert not by["boot"].danger and by["boot"].selected is True
