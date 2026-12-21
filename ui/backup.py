@@ -187,10 +187,13 @@ def is_recommended(name):
 
 
 def is_factory_reset(name):
-    """是否为「恢复出厂」会清的用户数据类分区（userdata/cache/metadata/persist）。
+    """是否为「恢复出厂」会清的用户数据类分区（userdata/cache/metadata）。
 
     用于：读写/擦除前二次确认、备份/GPT 全选时默认排除。
-    基名匹配（去 _a/_b 槽后缀），故 persist_b 也命中 persist。
+    基名匹配（去 _a/_b 槽后缀），故 userdata_b 也命中 userdata。
+
+    persist 不在此列：MTK 上它存基带/RF 的一机一码数据，清了可能无信号，
+    归 CRITICAL 侧保护（见 FACTORY_RESET 定义处）。照字面把它加进来是错的。
     """
     return _slot_base(name).lower() in FACTORY_RESET
 
