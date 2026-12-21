@@ -279,3 +279,26 @@ def test_port_monitor_keeps_the_mediatek_port_selected(win, monkeypatch):
     finally:
         page.cmb_mode.setCurrentIndex(0)
 
+
+# ---------------- 恢复早退：状态行不能停在"正在校验" ----------------
+
+def test_restore_abort_updates_the_status_text(win, tmp_path, monkeypatch):
+    import ui.pages.backup_page as backup_page
+    d = tmp_path / "bak"
+    d.mkdir()
+    (d / "boot_a.bin").write_bytes(b"\x00" * 16)
+    from ui import backup
+    m = backup.Manifest(items=[backup.BackupItem(
+        "boot_a", "boot_a.bin", 16,
+        sha256=backup.sha256_file(str(d / "boot_a.bin")), size_bytes=16)])
+    backup.save_manifest(m, str(d))
+
+    page = win.tab_backup
+    win.device_meta.clear()               # 未连接设备 -> 校验到一半早退
+    # mode="dir" 的 file_dialog 返回 (exec, 路径) 两个值
+    monkeypatch.setattr(backup_page.theme, "file_dialog",
+                        lambda *a, **k: (True, str(d)))
+
+    page._restore()
+
+    assert "中止" in page.lbl_restore.text()

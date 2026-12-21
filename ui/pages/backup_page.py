@@ -483,10 +483,12 @@ class BackupPage(QWidget):
         finally:
             self.main.setEnabled(True)
         if not outcome["ok"]:
+            self.lbl_restore.setText("恢复被拒绝：校验未完成")
             notify_error(self, "恢复被拒绝", outcome["error"])
             return
         errs = outcome["result"]
         if errs:
+            self.lbl_restore.setText("恢复被拒绝：备份文件校验失败")
             notify_error(self, "恢复被拒绝",
                                  "备份文件校验失败：\n" + "\n".join(errs[:8]))
             return
@@ -496,6 +498,7 @@ class BackupPage(QWidget):
             try:
                 self._gpt_info = backup.load_gpt_backup(gpt_dir)
             except Exception as e:
+                self.lbl_restore.setText("恢复被拒绝：GPT 备份校验失败")
                 notify_error(self, "恢复被拒绝", "GPT 备份校验失败：%s" % e)
                 return
         else:
@@ -518,6 +521,8 @@ class BackupPage(QWidget):
 
         # 2) 设备匹配校验：先读当前 GPT 拿 disk_guid，再综合比对
         if not self.main.device_meta.get("sector_size"):
+            # 早退时把状态行改掉：否则它永久停在"正在校验备份文件（SHA256）…"。
+            self.lbl_restore.setText("恢复已中止：请先连接设备并读取分区表")
             notify_warning(self, "提示",
                                 "请先连接设备并读取分区表（用于扇区/容量/GUID 校验）。")
             return
