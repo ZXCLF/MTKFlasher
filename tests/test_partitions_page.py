@@ -50,3 +50,22 @@ def test_read_sanitizes_output_name(win, tmp_path, monkeypatch):
     out_path = captured[0][0][0][2]
     assert os.path.dirname(out_path) == str(tmp_path)
     assert "/" not in os.path.basename(out_path)
+
+
+
+def test_slot_detection_refuses_after_a_failed_read(win, monkeypatch):
+    """读 misc/para 失败时不能按半截文件判槽位（按错槽写 preloader = 变砖）。
+
+    引擎读失败只打日志、rc 仍是 0，解析器现在会把它判失败并中止序列；
+    这里保证中止后不会继续用盘上残留的半截 misc.bin。
+    """
+    page = win.tab_part
+    page._active_slot = "_a"
+    errors = []
+    monkeypatch.setattr(partitions_page, "notify_error",
+                        lambda *a, **k: errors.append(a[2]))
+
+    page._slot_detected([(-2, "读 misc")])
+
+    assert page._active_slot == ""
+    assert errors and "槽位" in errors[0]

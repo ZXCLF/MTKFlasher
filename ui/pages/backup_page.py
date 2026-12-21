@@ -398,6 +398,23 @@ class BackupPage(QWidget):
 
     def _write_manifest(self, out, sel):
         """备份收尾的纯 IO 部分（在后台线程执行，不碰 Qt）。"""
+        # 读失败时引擎只打日志、rc 仍是 0，writedata 已把半截文件留在盘上。
+        # 按设备分区容量交叉校验：文件比分区小 = 短读。宁可让整次备份失败，也不能
+        # 把坏镜像登记进 manifest——manifest 记的是这个残缺文件的真实大小和
+        # SHA256，校验永远自洽，恢复时必然放行。
+        short = []
+        for r in sel:
+            p = os.path.join(out, backup.safe_filename(r["name"]))
+            want = int(r.get("size") or 0)
+            if not os.path.isfile(p):
+                short.append("%s（文件不存在）" % r["name"])
+                continue
+            got = os.path.getsize(p)
+            if want and got < want:
+                short.append("%s（读到 %d / 分区 %d 字节）" % (r["name"], got, want))
+        if short:
+            raise backup.BackupError(
+                "以下分区读取不完整，未生成 manifest：\n" + "\n".join(short[:8]))
         # GPT 备份（primary.bin/backup.bin/gpt.json，含双份 SHA256 + disk_guid）
         gpt_dir = os.path.join(out, "gpt")
         primary_path = os.path.join(gpt_dir, "primary.bin")

@@ -182,6 +182,21 @@ def test_verify_backup_size_mismatch(tmp_path):
     assert any("大小不一致" in e for e in errors)
 
 
+def test_verify_backup_rejects_empty_image(tmp_path):
+    """0 字节镜像必须拒绝。
+
+    引擎读失败时 writedata 已建出空文件，manifest 记的正是"0 字节 + 空文件的
+    SHA256"——校验自洽，但写回时 writeflash 会把长度补齐到 512，等于把分区
+    头部清成 0（恢复 lk/boot/preloader 就是启动失败）。
+    """
+    import hashlib
+    (tmp_path / "boot_a.bin").write_bytes(b"")
+    item = bk.BackupItem("boot_a", "boot_a.bin", 0,
+                         hashlib.sha256(b"").hexdigest())
+    errors = bk.verify_backup(bk.Manifest(items=[item]), tmp_path)
+    assert any("为空" in e for e in errors), errors
+
+
 def test_verify_backup_missing_sha256(tmp_path):
     (tmp_path / "boot_a.bin").write_bytes(b"hello")
     manifest = bk.Manifest(items=[

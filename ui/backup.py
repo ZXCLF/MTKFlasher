@@ -679,11 +679,18 @@ def verify_backup(manifest, directory):
         if not os.path.isfile(path):
             errors.append("缺少文件：" + item.name)
             continue
+        actual = os.path.getsize(path)
+        # 0 字节一律拒绝：引擎读失败时 writedata 已建出空文件，manifest 记的正是
+        # "0 字节 + 空文件的 SHA256"，自洽到 SHA256 校验不出来；而写回时
+        # writeflash 会把长度补齐到 512，等于把分区头部清成 0。
+        if actual == 0:
+            errors.append("备份文件为空（读取可能失败）：" + item.name)
+            continue
         if not item.sha256:
             errors.append("清单缺少 SHA256：" + item.name)
         elif sha256_file(path) != item.sha256:
             errors.append("SHA256 不一致：" + item.name)
-        if item.size and os.path.getsize(path) != item.size:
+        if item.size and actual != item.size:
             errors.append("大小不一致：" + item.name)
     return errors
 

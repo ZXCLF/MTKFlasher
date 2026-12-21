@@ -136,3 +136,25 @@ def test_window_title_shows_version(win):
     """标题栏要带版本号：用户反馈问题时能直接读出跑的哪个版本。"""
     from ui import config
     assert config.APP_VERSION in win.windowTitle()
+
+
+# ---------------- 备份收尾：短读必须让整次备份失败 ----------------
+# 引擎读失败只打日志、rc 仍是 0，writedata 已把半截文件留在盘上。若照常生成
+# manifest，记的是残缺文件的真实大小和 SHA256——校验永远自洽，恢复时必然放行。
+
+def test_backup_manifest_rejects_short_read(win, tmp_path):
+    from ui import backup
+    (tmp_path / "nvram.bin").write_bytes(b"\x00" * 0x100)
+    sel = [{"name": "nvram", "start_lba": 0, "size": 0x1000}]
+    with pytest.raises(backup.BackupError) as ei:
+        win.tab_backup._write_manifest(str(tmp_path), sel)
+    msg = str(ei.value)
+    assert "读取不完整" in msg and "nvram" in msg
+
+
+def test_backup_manifest_rejects_missing_file(win, tmp_path):
+    from ui import backup
+    sel = [{"name": "boot_a", "start_lba": 0, "size": 0x1000}]
+    with pytest.raises(backup.BackupError) as ei:
+        win.tab_backup._write_manifest(str(tmp_path), sel)
+    assert "boot_a" in str(ei.value)

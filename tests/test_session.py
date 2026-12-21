@@ -240,3 +240,43 @@ def test_finish_ok_marks_remaining_ok():
     s.finish(rc=0)
     assert s.finished_ok
     assert all(r["status"] == "ok" for r in s.step_rows())
+
+
+# ---------------- 失败判定：引擎每条失败路径都必须置 failed ----------------
+# 引擎写/读/擦失败只打日志、退出码仍是 0，GUI 只认解析器的 failed 标记。
+# 此前正则只匹配 "Failed to write ... to sector"，于是：
+#   - r/ro 读失败 -> 半截镜像被登记成有效备份（SHA256 自洽，恢复必然放行）；
+#   - e/es 擦除失败 -> 显示"完成"，用户以为数据已抹除；
+#   - wo 裸写失败  -> preloader / GPT 裸写显示成功（引擎随后 close()->exit(0)，rc 也是 0）。
+ENGINE_FAILURE_LINES = [
+    "Failed to write /tmp/boot.img to sector 8 with sector count 2048.",
+    "Failed to write /tmp/gpt.img to offset 0x0 with length 0x10000.",
+    "Failed to write data to flash",
+    "Failed to dump sector 8 with sector count 2048 as /tmp/boot.bin.",
+    "Failed to dump offset 0x0 with length 0x10000 as /tmp/primary.bin.",
+    "Failed to format sector 8 with sector count 2048.",
+    "ERROR: Error on format: 0x40040004",
+]
+
+
+def test_every_engine_failure_line_marks_failed():
+    for line in ENGINE_FAILURE_LINES:
+        s = sess.Session(kind="read")
+        s.feed(line + "\n")
+        assert s.failed, line
+        assert s.errors, line
+
+
+def test_engine_success_lines_do_not_mark_failed():
+    # 反过来也要锁：成功行不能被误判成失败（否则每次正常操作都报失败）。
+    for line in (
+        "Dumped sector 8 with sector count 2048 as /tmp/boot.bin.",
+        "Wrote /tmp/boot.img to sector 8 with sector count 2048.",
+        "Wrote /tmp/gpt.img to offset 0x0 with length 0x10000.",
+        "Formatted sector 8 with sector count 2048.",
+        "All partitions were dumped",
+    ):
+        s = sess.Session(kind="read")
+        s.feed(line + "\n")
+        assert not s.failed, line
+        assert not s.errors, line

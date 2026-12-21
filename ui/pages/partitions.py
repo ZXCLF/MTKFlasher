@@ -588,6 +588,21 @@ class PartitionPage(QWidget):
     def _slot_detected(self, results):
         """序列完成：优先用 misc，回退 para，解析槽位标志。"""
         config.ensure_dirs()
+        # 读取失败时盘上可能只是半截文件（引擎的读失败只打日志、rc 仍是 0，
+        # 现在由解析器判失败并中止序列）。半截 misc/para 判出来的槽位是随机的，
+        # 按它写 preloader 会写错 boot 区 => 变砖。宁可判"未识别"，让用户手动选。
+        failed = [(rc, label) for rc, label in results if rc != 0]
+        if failed:
+            self._active_slot = ""
+            self._set_slot_label()
+            notify_error(
+                self, "槽位检测失败，未识别激活槽",
+                "读取 %s 失败（退出码 %s），盘上可能只有半截镜像。\n"
+                "半截的 misc/para 不能用来判槽位——按错槽写 preloader 会变砖。\n\n"
+                "请重新连接设备后再点「检测当前槽」，或用「引导区」下拉框"
+                "手动指定 boot1（A 槽）/ boot2（B 槽）。"
+                % (failed[0][1], failed[0][0]))
+            return
         slot = ""
         for name in ("misc.bin", "para.bin"):
             p = os.path.join(config.DIR_READ, name)

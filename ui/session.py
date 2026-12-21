@@ -52,10 +52,18 @@ RE_DA_FAIL = re.compile(r"Failed to upload da|No valid da loader|Couldn't load d
 RE_RESET = re.compile(r"Reset command was sent")
 RE_WAIT = re.compile(r"Waiting for PreLoader|Waiting for BootRom|VCOM")
 RE_POWEROFF = re.compile(r"Power off the phone")
-# 引擎的写失败只打日志、不改退出码（da_write 找不到分区时 rc 仍是 0），
-# 必须由解析器识别，否则 UI 会把"根本没写进去"显示成完成。
+# 引擎的失败只打日志、不改退出码（rc 仍是 0），必须由解析器识别，否则 UI 会把
+# "根本没做成"显示成完成。每种命令打印的串都不同，必须全覆盖：
+#   w <名>      Failed to write <file> to sector N ...        (da_write)
+#   wo <地址>   Failed to write <file> to offset 0x... ...    (da_wo；随后 close() -> exit(0))
+#   r/rs/ro     Failed to dump sector/offset ...             (da_read / da_rs / da_ro)
+#   e/es/ess    Failed to format sector ... / Error on format (da_erase / da_es)
+# 只认 w 一种的后果实测过：读失败留下的半截镜像被登记成有效备份（SHA256 自洽，
+# 恢复时必然放行）、擦除失败显示完成、preloader/GPT 裸写失败显示完成。
 RE_PART_MISSING = re.compile(r"Couldn't detect partition")
-RE_WRITE_FAILED = re.compile(r"Failed to write .* to sector|Failed to write data")
+RE_FAILED = re.compile(
+    r"Failed to write .* to (?:sector|offset)|Failed to write data"
+    r"|Failed to dump (?:sector|offset)|Failed to format|Error on format")
 RE_ERROR = re.compile(r"\[LIB\]: (.+)$")
 MAX_RAW_LINES = 5000
 
@@ -342,7 +350,7 @@ class Session(object):
             self._set(self._op_key(), "ok", "已发送重启命令")
             return {"type": "step", "key": self._op_key(), "status": "ok"}
 
-        if RE_PART_MISSING.search(s) or RE_WRITE_FAILED.search(s):
+        if RE_PART_MISSING.search(s) or RE_FAILED.search(s):
             self.failed = True
             msg = s.strip()
             if len(msg) > 120:
