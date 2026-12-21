@@ -222,6 +222,21 @@ class MtkServerSession(QThread):
             self._buffer = ""
             self._emit_text(text)
 
+    def _drain_queue(self):
+        """给队列里没被消费的命令补一个失败收尾。
+
+        命令只在被取出来写入 stdin 之后才会有 _current，也才会在 END 时发 done。
+        若进程恰在 submit() 之后、循环取队列之前退出（reader 读到 EOF 直接 break），
+        这些命令永远等不到 done，主窗口的 busy 会一直挂着、界面停在"操作中"。
+        中止路径由 abort() 自己复位 busy，这里多发的 done 在 _aborting 时会被忽略。
+        """
+        while True:
+            try:
+                self._cmdq.get_nowait()
+            except queue.Empty:
+                return
+            self.done.emit(-1, "会话已退出，命令未执行", False)
+
     def run(self):
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
@@ -312,6 +327,8 @@ class MtkServerSession(QThread):
         # marker（如 @@MTKFLASH_ERROR@@ 不在 RE_MTKFLASH 里，会一直留在
         # _buffer 中），不 flush 就会丢掉最关键的失败原因。
         self._flush_buffer()
+        # 再给没被执行的命令补收尾，否则主窗口的 busy 永远不复位。
+        self._drain_queue()
 
         # 收尾：关 stdin 请求优雅退出，短暂等待后强杀。必须确保子进程被回收、
         # 本 QThread 尽快结束——否则 closeEvent 里的 wait 会超时，窗口销毁时
