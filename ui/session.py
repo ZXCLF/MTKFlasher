@@ -171,15 +171,24 @@ class Session(object):
         return self.steps[-1].key
 
     def begin_command(self):
-        """新命令开始：清掉上一条命令的失败结论。
+        """新命令开始：清掉上一条命令的失败结论与分区表。
 
-        server 会话复用同一个解析器，分区表/设备信息必须跨命令保留；但
-        failed/errors/warnings 是"本次命令"的结论，不清会把上一次的失败带进
-        下一条命令的收尾判断（尤其序列里第 1 步失败后第 2 步会被误判失败）。
+        server 会话复用同一个解析器。failed/errors/warnings 是"本次命令"的结论，
+        不清会把上一次的失败带进下一条命令的收尾判断（尤其序列里第 1 步失败后
+        第 2 步会被误判失败）。
+
+        分区表同样是"本次 printgpt 的输出"：不清则 GPT 重建后再读一次会得到
+        「旧表 ∪ 新表」，旧分区的偏移/大小仍被恢复前的容量校验、按名擦除的扇区数
+        使用。设备信息（芯片/型号/扇区大小）是整机属性，跨命令保留。
         """
         self.failed = False
         self.errors = []
         self.warnings = []
+        self.partitions = []
+        self.partition_meta = {}
+        self.partition_sizes = {}
+        self._part_seen = set()
+        self.partition_count = 0
 
     # ---------- 主入口
     def feed(self, chunk):

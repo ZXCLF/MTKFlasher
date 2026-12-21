@@ -174,3 +174,84 @@ def test_flash_device_sizes_resolve_payload_ab_names(win, monkeypatch):
 
     assert page._device_sizes() == {"boot": 0x2000}
 
+
+# ---------------- 换设备 / 换命令：陈旧状态必须清掉（M1/M2 回归）----------------
+
+class _FakeSignal:
+    def connect(self, *a, **k):
+        pass
+
+    def disconnect(self, *a, **k):
+        pass
+
+
+class _FakeServerSession:
+    """替代 MtkServerSession：只提供 _ensure_srv_session 用到的接口。"""
+
+    def __init__(self, base_args, kind="connect", parent=None):
+        self.base_args = list(base_args)
+        self.session = type("Parser", (), {
+            "partition_meta": {}, "sector_size": 0, "total_sectors": 0,
+            "disk_size": 0, "device": {}, "failed": False})()
+        self.proc = None
+        self._stop = False
+        for name in ("line", "progress", "device", "partition", "storage",
+                     "boot_sizes", "done"):
+            setattr(self, name, _FakeSignal())
+
+    def start(self):
+        pass
+
+    def isRunning(self):
+        return False
+
+    def deleteLater(self):
+        pass
+
+
+def test_new_session_clears_stale_device_state(win, monkeypatch):
+    """换设备重连后，旧机的扇区/容量/机型/分区表必须清掉。
+
+    否则不重新读表就恢复，match_target 拿上一台设备的数据比对，机型/容量校验
+    全部"通过"——README 承诺的护栏形同虚设。
+    """
+    import ui.main as main_mod
+    win.device_meta.update(sector_size=512, total_sectors=0x1000,
+                           model="OLD-MODEL", platform="OLD-CHIP")
+    win.tab_part.load_session(_Sess())
+    win.tab_part._active_slot = "_a"
+    win._srv_session = None
+    monkeypatch.setattr(main_mod, "MtkServerSession", _FakeServerSession)
+
+    try:
+        assert win._ensure_srv_session() is True
+        assert win.device_meta == {}
+        assert win.tab_part.meta == {}
+        assert win.tab_part._active_slot == ""
+    finally:
+        win._srv_session = None
+        win._active_parser = None
+
+
+def test_partition_reset_clears_table_and_slot(win):
+    page = win.tab_part
+    page.load_session(_Sess())
+    page._active_slot = "_a"
+    page._set_slot_label()
+    assert page.table.rowCount() > 0
+
+    page.reset()
+
+    assert page.meta == {}
+    assert page.table.rowCount() == 0
+    assert page._active_slot == ""
+
+
+def test_flash_device_names_come_from_the_partition_page(win, monkeypatch):
+    """设备分区名从分区表页的 meta 取：解析器的表按命令重建，写/擦后就空了。"""
+    page = win.tab_flash
+    monkeypatch.setattr(win.tab_part, "meta", {"boot_a": {"size": 0x1000}})
+    assert page._device_gpt_names() == {"boot_a"}
+
+    monkeypatch.setattr(win.tab_part, "meta", {})
+    assert page._device_gpt_names() is None

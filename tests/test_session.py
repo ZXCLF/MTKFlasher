@@ -280,3 +280,22 @@ def test_engine_success_lines_do_not_mark_failed():
         s.feed(line + "\n")
         assert not s.failed, line
         assert not s.errors, line
+
+
+def test_begin_command_resets_the_partition_table():
+    """分区表按命令重建：GPT 重建后再 printgpt 不能得到「旧表 ∪ 新表」。
+
+    旧分区的偏移/大小若残留，恢复前的容量校验和按名擦除的扇区数都会拿它算。
+    设备信息是整机属性，必须跨命令保留。
+    """
+    s = _feed_all()
+    assert s.partition_meta and s.partitions
+    chip = s.device["chip"]
+
+    s.begin_command()
+
+    assert s.partition_meta == {}
+    assert s.partitions == []
+    assert s.partition_sizes == {}
+    assert s.partition_count == 0
+    assert s.device["chip"] == chip

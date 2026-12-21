@@ -887,6 +887,9 @@ class MainWindow(FluentWindow):
                     return False
             srv.deleteLater()
             self._srv_session = None
+        # 走到这里 = 要起一次新握手，设备可能已经换了。旧机的扇区/容量/机型/分区表
+        # 必须先清掉，否则恢复前的校验会拿上一台设备的数据比对（全部通过）。
+        self._reset_device_state()
         base = self._build_base_args(port_override)
         srv = MtkServerSession(base, kind="connect", parent=self)
         self._srv_session = srv
@@ -1071,6 +1074,17 @@ class MainWindow(FluentWindow):
             self.device_meta["platform"] = device["chip"]
         if device.get("model"):
             self.device_meta["model"] = device["model"]
+
+    def _reset_device_state(self):
+        """新会话 = 新的一次握手 = 可能是另一台设备：清掉上一台设备的元数据。
+
+        device_meta / 分区表在进程内只增不减。不清的话，换设备后不重新读表就恢复，
+        match_target 会拿上一台设备的扇区/容量/机型比对，全部"通过"——README 承诺的
+        "机型平台校验"在这一序列下形同虚设。
+        """
+        self.device_meta.clear()
+        self.tab_part.reset()
+        self.tab_backup.refresh()
 
     def _after_command(self, rc, timed_out, parser=None):
         """命令收尾逻辑（server 会话命令完成时调用）。

@@ -579,13 +579,12 @@ class FlashPage(QWidget):
     def _device_gpt_names(self):
         """取设备 GPT 分区名集合（连接/读取分区表后由 session 解析得到）。
 
+        读的是分区表页的 meta（= 最近一次 printgpt 的结果），不是会话解析器：
+        解析器的分区表按命令重建，写/擦命令跑完就空了。
         返回 set[str]；尚未读取到 GPT 时返回 None（调用方提示先读分区表）。
         """
-        p = getattr(self.main, "_active_parser", None)
-        meta = getattr(p, "partition_meta", None) if p is not None else None
-        if not meta:
-            return None
-        return set(meta.keys())
+        meta = getattr(self.main.tab_part, "meta", None) or {}
+        return set(meta.keys()) or None
 
     def _device_sizes(self):
         """设备 GPT 上的分区容量，按「当前清单里的分区名」索引。

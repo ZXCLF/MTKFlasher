@@ -207,6 +207,19 @@ class PartitionPage(QWidget):
         self.meta = dict(session.partition_meta)
         self._rebuild()
 
+    def reset(self):
+        """换设备/重连时清掉上一台设备的分区表与激活槽。
+
+        meta 在进程内只增不减：不清的话，恢复前的机型/容量/布局校验拿的是上一台
+        设备的数据（例如先连 A 机读表、再换 B 机直接恢复），护栏形同虚设；
+        激活槽同理，那是 A 机的槽位，写 preloader 会写错槽。
+        """
+        self.meta = {}
+        self.table.setRowCount(0)
+        self.lbl_count.setText("共 0 个分区")
+        self._active_slot = ""
+        self._set_slot_label()
+
     def _rebuild(self):
         # 每条命令收尾都会 load_session -> _rebuild；按分区名记住勾选并恢复，
         # 否则序列执行中用户的选择会被反复清空。
