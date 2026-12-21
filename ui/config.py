@@ -13,7 +13,7 @@ _FROZEN = getattr(sys, "frozen", False)
 
 # 程序版本：窗口标题等界面位置显示用。pyproject.toml 的 version 是打包/发布用的
 # 权威值，tests/test_config.py 会校验两者一致——升版本时两处都要改。
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.7.0"
 
 if _FROZEN:
     # 打包运行（PyInstaller）：exe 本身就是入口（main.py 的逻辑也编进 exe），
