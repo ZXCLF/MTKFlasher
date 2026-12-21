@@ -18,6 +18,9 @@ dist/
 
 # ---- 运行时数据（程序在 exe/py 旁创建的可写目录，存备份/日志）----
 data/
+# mtkclient 引擎跑一次就会在根目录留下的状态文件
+.state
+hwparam.json
 
 # ---- 日志 ----
 logs/
