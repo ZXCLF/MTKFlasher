@@ -617,40 +617,65 @@ class PartitionPage(QWidget):
                 os.remove(p)
             except OSError:
                 pass
+        # 两步都标 best_effort：para 只是 misc 的回退源，很多机型根本没有 para
+        # 分区。若让失败中止序列，misc 读成功也会被判「检测失败」——救砖的
+        # preloader 选槽就彻底不可用了。两条各自的成败由 _slot_detected 判定。
         steps = [
-            (["r", "misc", misc_path], "读 misc"),
-            (["r", "para", para_path], "读 para"),
+            (["r", "misc", misc_path], "读 misc", True),
+            (["r", "para", para_path], "读 para", True),
         ]
         self.main.run_sequence(steps, "检测激活槽", kind="read",
                                done=self._slot_detected)
 
     def _slot_detected(self, results):
-        """序列完成：优先用 misc，回退 para，解析槽位标志。"""
+        """序列完成：优先用 misc，回退 para，解析槽位标志。
+
+        读取失败时盘上可能只是半截文件（引擎的读失败只打日志、rc 仍是 0，
+        现在由解析器判失败）。半截 misc/para 判出来的槽位是随机的，按它写
+        preloader 会写错 boot 区 => 变砖，故失败的那一份一律不用。
+
+        misc 和 para 是两个独立来源：任一读成功且解析出槽位即可判定；只有
+        两份都失败才报错，都成功但都没槽位标志才判「非 A/B 机型」。
+        """
         config.ensure_dirs()
-        # 读取失败时盘上可能只是半截文件（引擎的读失败只打日志、rc 仍是 0，
-        # 现在由解析器判失败并中止序列）。半截 misc/para 判出来的槽位是随机的，
-        # 按它写 preloader 会写错 boot 区 => 变砖。宁可判"未识别"，让用户手动选。
-        failed = [(rc, label) for rc, label in results if rc != 0]
-        if failed:
+        by_label = {label: rc for rc, label in results}
+        # 只有 rc == 0 的那一份才可信；缺项（序列未执行到）同样视为不可信。
+        usable, failed = [], []
+        for label, name in (("读 misc", "misc.bin"), ("读 para", "para.bin")):
+            rc = by_label.get(label, -1)
+            if rc != 0:
+                failed.append((rc, label))
+                continue
+            p = os.path.join(config.DIR_READ, name)
+            if os.path.isfile(p) and os.path.getsize(p) > 0x802:
+                usable.append((name, p))
+        if not usable:
             self._active_slot = ""
             self._set_slot_label()
+            first = failed[0] if failed else (-1, "misc/para")
             notify_error(
                 self, "槽位检测失败，未识别激活槽",
                 "读取 %s 失败（退出码 %s），盘上可能只有半截镜像。\n"
                 "半截的 misc/para 不能用来判槽位——按错槽写 preloader 会变砖。\n\n"
                 "请重新连接设备后再点「检测当前槽」，或用「引导区」下拉框"
                 "手动指定 boot1（A 槽）/ boot2（B 槽）。"
-                % (failed[0][1], failed[0][0]))
+                % (first[1], first[0]))
             return
         slot = ""
-        for name in ("misc.bin", "para.bin"):
-            p = os.path.join(config.DIR_READ, name)
-            if os.path.isfile(p) and os.path.getsize(p) > 0x802:
-                slot = bk.active_slot_from_misc(p)
-                if slot:
-                    break
+        for name, p in usable:
+            slot = bk.active_slot_from_misc(p)
+            if slot:
+                if name == "para.bin":
+                    self.main.append_log(
+                        "[槽位] misc 不可用，已回退 para 判定激活槽\n")
+                break
         self._active_slot = slot
         self._set_slot_label()
+        if failed:
+            self.main.append_log(
+                "[槽位] %s 读取失败（退出码 %s），已忽略；%s\n"
+                % (failed[0][1], failed[0][0],
+                   ("由另一份镜像判出 %s" % slot) if slot else "未能判出槽位"))
         if slot:
             notify_warning(self, "当前激活槽",
                            "设备当前激活槽：%s（写入 preloader 应写 %s）"
