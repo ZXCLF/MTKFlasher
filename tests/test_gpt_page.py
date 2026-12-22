@@ -94,3 +94,36 @@ def test_flash_accepts_gpt_matching_device_capacity(win, tmp_path, monkeypatch):
         win.device_meta.clear()
 
     assert asked, "容量一致时应当走到确认框"
+
+
+# ---------------- 按地址模式：parttype 必须是 "user" ----------------
+# 引擎 storage.partitiontype_and_size 里 lu2 的含义随 DA 模式而变：
+# XML DA 下 lu2 = UFS-LUA2（user 区），legacy DA 下 lu2 = BOOT2。
+# 用别名会在 legacy DA 上把 PGPT 写进 boot2，GPT 没恢复、引导内容被覆盖。
+
+@pytest.mark.parametrize("storage,sector", [("ufs", 4096), ("emmc", 512)])
+def test_raw_flash_uses_user_parttype_not_lu_alias(win, tmp_path, monkeypatch,
+                                                   storage, sector):
+    disk = 8 * 1024 ** 3
+    page = _generated_page(win, tmp_path, monkeypatch, disk, sector)
+    page.cmb_storage.setCurrentText(storage)   # 会按存储类型重设 _sector
+    assert page._sector == sector
+    page.rb_raw.setChecked(True)
+    monkeypatch.setattr(page, "_confirm", lambda *a, **k: True)
+    monkeypatch.setitem(win.device_meta, "total_sectors", disk // sector)
+    monkeypatch.setitem(win.device_meta, "sector_size", sector)
+    captured = []
+    monkeypatch.setattr(win, "run_sequence",
+                        lambda steps, label, **k: captured.append(steps))
+    try:
+        page._flash()
+    finally:
+        win.device_meta.clear()
+        page.rb_name.setChecked(True)
+
+    assert captured, "应当提交刷写序列"
+    args = captured[0][0][0]
+    assert args[0] == "wo" and args[1] == "0x0"
+    assert "--parttype" in args
+    assert args[args.index("--parttype") + 1] == "user"
+    assert not any(a in ("lu0", "lu1", "lu2", "lu3") for a in args)

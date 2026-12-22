@@ -622,10 +622,14 @@ class GptPage(QWidget):
                     "请先生成镜像，或在「已有 PGPT.img」选择要刷入的镜像。"
                     % (pgpt, sgpt))
                 return
-            parttype = "lu2" if self.cmb_storage.currentText() == "ufs" else "user"
+            # parttype 用 "user"，不要用 "lu2"：引擎里 lu2 的含义随 DA 模式而变
+            # （storage.partitiontype_and_size：XML DA 下 lu2 = UFS-LUA2 即 user 区，
+            # legacy DA 下 lu2 = BOOT2）。用别名会在 legacy DA 上把 PGPT 写进 boot2
+            # 逻辑单元，GPT 没恢复、boot2 里的引导内容反被覆盖。"user" 两种模式下
+            # 都映射到 user 区。
             steps = [
                 (["wo", "0x0", hex(os.path.getsize(pgpt)), pgpt,
-                  "--parttype", parttype], "PGPT (raw @ user 0x0)"),
+                  "--parttype", "user"], "PGPT (raw @ user 0x0)"),
             ]
             sgpt_step = self._sgpt_step(sgpt)
             if sgpt_step:
