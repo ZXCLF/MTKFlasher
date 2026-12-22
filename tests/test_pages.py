@@ -496,6 +496,40 @@ def test_close_is_blocked_while_the_backup_hash_runs(win, monkeypatch):
     assert not ev.isAccepted()
 
 
+def test_close_is_cancelled_when_the_engine_thread_will_not_stop(win, monkeypatch):
+    """引擎线程杀不掉时必须取消关闭，不能照常 accept。
+
+    closeEvent 停 server 的最后一步是 wait(3000)；旧代码不看返回值就 accept，
+    窗口销毁时 QThread 仍在运行 -> PySide 直接 abort（无提示的进程崩溃）。
+    """
+    import ui.main as main_mod
+    from PySide6.QtGui import QCloseEvent
+
+    class _StuckServer:
+        def isRunning(self):
+            return True
+
+        def stop(self):
+            pass
+
+        def _kill_tree(self):
+            pass
+
+        def wait(self, ms=0):
+            return False          # 永远停不下来
+
+    monkeypatch.setattr(main_mod, "confirm", lambda *a, **k: True)
+    monkeypatch.setattr(win, "_srv_session", _StuckServer(), raising=False)
+    ev = QCloseEvent()
+    try:
+        win.closeEvent(ev)
+    finally:
+        win._srv_session = None
+
+    assert not ev.isAccepted(), "线程仍在跑时销毁窗口会 abort"
+    assert any("已取消关闭" in t for t in win.log.toPlainText().splitlines())
+
+
 def test_write_manifest_smoke_with_progress(win, tmp_path, monkeypatch):
     """_write_manifest 的调用签名与 _backup_done 的 lambda 一致（端到端冒烟）。
 

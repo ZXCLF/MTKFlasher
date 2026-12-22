@@ -821,12 +821,21 @@ class MainWindow(FluentWindow):
                 srv._kill_tree()
             except Exception:
                 pass
-            if not srv.wait(8000):
+            stopped = srv.wait(8000)
+            if not stopped:
                 try:
                     srv._kill_tree()
                 except Exception:
                     pass
-                srv.wait(3000)
+                stopped = srv.wait(3000)
+            if not stopped:
+                # 线程仍在跑就销毁窗口 -> "QThread: Destroyed while thread is
+                # still running" 直接 abort（进程崩溃、无提示）。宁可取消这次关闭：
+                # 用户会看到窗口还在，可以再点一次关闭或先点"停止"。
+                self.append_log(
+                    "[退出] 引擎会话线程未能在 11 秒内停止，已取消关闭\n")
+                event.ignore()
+                return
         # 先停掉 server/子进程，再删 FlashPage 的临时 raw 镜像：
         # 关窗时 mtkclient 可能正在写 _expand_dir 里的文件。
         if srv is None or not srv.isRunning():
