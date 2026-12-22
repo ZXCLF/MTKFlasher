@@ -808,10 +808,15 @@ class BackupPage(QWidget):
         """后台跑哈希重活：禁用本页控件、显示进度、可取消。
 
         不再 setEnabled(False) 整个窗口——那样连"取消"都点不到，用户也看不到
-        任何进展。互斥改由本页控件禁用保证：别处不能再发起一次备份/恢复。
+        任何进展。但也不能只禁本页：哈希期间 run_command 只看 main.busy，
+        那里是 False，别处照样能发起"刷写/擦除"，两个操作并发抢同一台设备。
+        故经 begin_local_task 占住忙碌状态，与设备命令同一把锁。
         """
         self._cancel.clear()
         worker = tasks.FuncWorker(fn)
+        main = getattr(self, "main", None)
+        if main is not None and not main.begin_local_task("正在校验 SHA256…"):
+            return {"ok": False, "result": None, "error": "已有任务在运行"}
         self._hash_worker = worker
         self._set_busy(True)
         try:
@@ -819,6 +824,8 @@ class BackupPage(QWidget):
         finally:
             self._hash_worker = None
             self._set_busy(False)
+            if main is not None:
+                main.end_local_task("已中止" if self._cancel.is_set() else "操作完成")
         self.lbl_status.setText(
             "已取消" if not outcome["ok"] and self._cancel.is_set() else "")
         return outcome

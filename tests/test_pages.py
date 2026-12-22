@@ -344,6 +344,102 @@ def test_hash_progress_cb_throttles_by_percent(win):
     assert got == [(1, 1000), (15, 1000), (999, 1000)]
 
 
+# ---------------- 哈希校验期间不能并发发起设备命令 ----------------
+# _run_hash 曾只禁用本页控件；main.busy 仍是 False、状态仍是 IDLE，
+# STATE_RULES[IDLE] 含 write，于是备份页之外的"刷写/擦除"全都可点，
+# run_command 放行 -> SHA256 线程与 DA 写入同时跑。
+
+def test_hash_holds_the_busy_lock_so_other_pages_cannot_start(win):
+    page = win.tab_backup
+    seen = {}
+
+    def fn():
+        # 在哈希线程内记录主窗口状态：此时应当"忙"
+        seen["busy"] = win.busy
+        seen["state"] = win.sm.state
+        return 1
+
+    page._run_hash(fn)
+
+    assert seen["busy"] is True, "哈希期间必须占住 busy"
+    from ui.state import AppState
+    assert seen["state"] is AppState.WORKING
+    # 收尾必须完全复位，否则备份页会永久停在"操作中"
+    assert win.busy is False
+    assert win.sm.state is AppState.IDLE
+
+
+def test_run_command_is_refused_while_the_hash_runs(win):
+    """哈希期间发起设备命令必须被拒（而不是与校验线程并发）。"""
+    page = win.tab_backup
+    refused = {}
+
+    def fn():
+        refused["ret"] = win.run_command(["printgpt"], kind="connect",
+                                         label="读取分区表")
+
+    page._run_hash(fn)
+
+    assert refused["ret"] is False
+
+
+def test_run_sequence_is_refused_while_the_hash_runs(win):
+    page = win.tab_backup
+    refused = {}
+
+    def fn():
+        win.run_sequence([(["x"], "s1")], "序列", done=lambda r: None)
+        refused["seq"] = win._seq
+
+    page._run_hash(fn)
+
+    assert refused["seq"] is None, "哈希期间序列不该启动"
+
+
+def test_hash_is_refused_when_a_device_command_is_running(win):
+    """反向：设备命令在跑时不能启动哈希（两个方向共用一把锁）。"""
+    page = win.tab_backup
+    called = []
+    win.busy = True
+    try:
+        outcome = page._run_hash(lambda: called.append(1))
+    finally:
+        win.busy = False
+
+    assert called == [], "已有设备任务时不该启动哈希线程"
+    assert outcome["ok"] is False
+    assert "已有任务在运行" in outcome["error"]
+
+
+def test_abort_during_hash_cancels_it_without_unlocking(win, monkeypatch):
+    """哈希期间点"停止"：置取消标志并等它自己收尾，不能先解锁 busy。
+
+    先解锁会让"中止"之后界面立刻允许发起设备命令，而校验线程还在跑。
+    """
+    import time
+    from PySide6.QtCore import QTimer
+    import ui.main as main_mod
+
+    page = win.tab_backup
+    monkeypatch.setattr(main_mod, "confirm", lambda *a, **k: True)
+    observed = {}
+
+    def fn():
+        while True:
+            if page._cancel.is_set():
+                observed["busy_at_cancel"] = win.busy
+                from ui import backup
+                raise backup.Cancelled("已取消")
+            time.sleep(0.01)
+
+    QTimer.singleShot(50, win.abort)
+    page._run_hash(fn)
+
+    assert observed.get("busy_at_cancel") is True, "取消时 busy 不能被提前复位"
+    assert win.busy is False, "收尾后必须解锁"
+    assert page.lbl_status.text() == "已取消"
+
+
 def test_hash_can_be_cancelled_from_the_ui(win):
     """点"取消校验"后哈希线程要尽快退出（按块检查取消标志）。"""
     import time

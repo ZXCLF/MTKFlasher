@@ -765,6 +765,16 @@ class MainWindow(FluentWindow):
         flash = getattr(self, "tab_flash", None)
         if flash is not None and not flash.is_busy():
             flash.cleanup_temp()
+        # 备份页的哈希校验是本地重活（begin_local_task 占着 busy），不经过
+        # server 会话：置它的取消标志，线程会在下一块退出，然后由 _run_hash
+        # 的 finally 走 end_local_task。这里不清 busy，交给它收尾，避免"中止后
+        # 哈希还在跑、界面却已允许发起设备命令"。
+        backup = getattr(self, "tab_backup", None)
+        if backup is not None and backup.is_busy():
+            backup._cancel.set()
+            backup.lbl_status.setText("正在取消…")
+            self.append_log("[中止] 正在取消备份校验…\n")
+            return
         # 复位忙碌状态与 UI（server 被杀不会走正常 done 收尾）
         self.busy = False
         self.sm.state = AppState.IDLE
@@ -972,6 +982,32 @@ class MainWindow(FluentWindow):
         except AttributeError:
             pass
         return full
+
+    def begin_local_task(self, label):
+        """占用忙碌状态跑一个不经过 server 会话的本地重活（哈希校验等）。
+
+        与 run_command 的区别：不起子进程、不碰设备，但**同样要挡住别处发起的
+        设备命令**。否则 GB 级 SHA256 校验（几十秒到几分钟）期间用户还能点
+        "刷写/擦除"——run_command 只看 self.busy，那里是 False，于是校验线程与
+        DA 写入并发跑，两个操作抢同一份分区表与同一台设备。
+
+        返回 False = 已有任务在跑，调用方应放弃。
+        """
+        if self.busy:
+            self.append_log("[忙] 已有任务在运行\n")
+            return False
+        self.busy = True
+        self._cur_kind = None    # 本地重活不写设备，abort() 不需要危险确认
+        self.sm.state = AppState.WORKING
+        self.lbl_op.setText(label)
+        self._render_progress(0)
+        return True
+
+    def end_local_task(self, label="操作完成"):
+        """本地重活结束：复位忙碌状态，让各页按钮重新可用。"""
+        self.busy = False
+        self.sm.state = AppState.IDLE
+        self.lbl_op.setText(label)
 
     def run_command(self, args, kind, label, cb=None, port_override=None,
                     timeout=None):
