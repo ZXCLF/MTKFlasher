@@ -456,6 +456,12 @@ def sgpt_offset(total_sectors, size, sector_size):
 
 def rebuild_sgpt_from_pgpt(pgpt_data, total_sectors):
     """由主 GPT 原始数据在本地重建备份 GPT 原始数据（纯函数，返回 bytes）。
+
+    备份 GPT 的区域大小由扇区大小决定，不能写死：表项占
+    ceil(num_entries*entry_size/sec) 个扇区，备份头紧随其后（占最后 1 个扇区）。
+    512B 扇区下 128 项 × 128B = 32 + 1 = 33 个扇区（凑巧等于旧硬编码值），
+    4096B 下只要 4 + 1 = 5 个 —— 沿用 33 会把备份表往盘内多推 28 个扇区，
+    覆盖掉最后一批分区尾部（通常正是 userdata / reserved 的数据）。
     """
     import struct
     from zlib import crc32
@@ -483,13 +489,21 @@ def rebuild_sgpt_from_pgpt(pgpt_data, total_sectors):
         total = int(total_sectors or 0)
         if total <= 0:
             raise BackupError("缺少总扇区数，无法定位备份 GPT")
+        # 表项区域按扇区大小推导：备份表 = ceil(表项字节数/扇区)，备份头紧随其后。
+        if entry_size <= 0 or num_entries <= 0:
+            raise BackupError("主 GPT 表项参数异常（num=%d, size=%d）"
+                              % (num_entries, entry_size))
+        entries_sectors = (num_entries * entry_size + sec - 1) // sec
+        if total <= entries_sectors + 1:
+            raise BackupError("总扇区数（%d）容不下备份 GPT（%d 个扇区）"
+                              % (total, entries_sectors + 1))
         # 三个指针：备份头的 current=盘尾、backup=主头(LBA1)、entry=备份数组
         struct.pack_into("<Q", h, 24, total - 1)       # current_lba
         struct.pack_into("<Q", h, 32, 1)               # backup_lba
-        struct.pack_into("<Q", h, 72, total - 33)      # entry_lba
+        struct.pack_into("<Q", h, 72, total - entries_sectors - 1)  # entry_lba
         h[16:20] = b"\x00" * 4                          # 头 CRC 置零后重算
         struct.pack_into("<I", h, 16, crc32(bytes(h)))
-        backup_len = 33 * sec
+        backup_len = (entries_sectors + 1) * sec
         out = bytearray(backup_len)
         out[:len(entries)] = entries
         out[-sec:-sec + header_size] = h

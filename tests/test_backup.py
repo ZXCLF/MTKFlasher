@@ -7,6 +7,7 @@ match_target 的校验分支。backup.py 不碰设备、不碰 Qt（除 restore 
 分类错 = 危险分区被默认勾选；校验错 = 恢复时覆盖校验失败仍执行。
 """
 import os
+import struct
 
 import pytest
 
@@ -230,6 +231,59 @@ def test_sgpt_offset_rejects_missing_or_bad_params():
     assert bk.sgpt_offset(1000, 1024, 0) == 0
     assert bk.sgpt_offset(None, None, None) == 0
     assert bk.sgpt_offset(2, 4 * 512, 512) == 0      # 盘比表还小
+
+
+# ---------------- rebuild_sgpt_from_pgpt：区域大小必须随扇区大小变 ----------------
+# 备份表项占 ceil(num_entries*entry_size/sec) 个扇区，备份头紧随其后。
+# 旧实现把总长写死 33 扇区（= 512B 扇区下的值），4096B 扇区下多写 28 个扇区，
+# 会把盘尾最后一批分区的数据覆盖成备份 GPT 表项 —— 恢复即丢数据。
+
+@pytest.mark.parametrize("sector", [512, 4096])
+def test_rebuild_sgpt_matches_the_generator(sector):
+    """重建结果必须与 mtk_gpt 自己生成的 SGPT 逐字节一致。"""
+    from mtk_gpt import gpt
+    from mtk_gpt.scatter import ResolvedPartition
+
+    total = 200000
+    entries_sectors = -(-(128 * 128) // sector)
+    parts = [ResolvedPartition("boot_a", 0x100, 0x200, 0)]
+    pgpt, sgpt = gpt.generate_gpt_images(
+        parts, total * sector, sector, num_entries=128,
+        pgpt_region_lba=2 + entries_sectors,
+        sgpt_region_lba=entries_sectors + 1)
+
+    assert bk.rebuild_sgpt_from_pgpt(pgpt, total) == sgpt
+
+
+def test_rebuild_sgpt_is_sector_sized_not_hardcoded_33():
+    """4096B 扇区下必须是 5 个扇区（4 表项 + 1 头），不是 33。"""
+    from mtk_gpt import gpt
+    from mtk_gpt.scatter import ResolvedPartition
+
+    sector = 4096
+    total = 200000
+    parts = [ResolvedPartition("boot_a", 0x100, 0x200, 0)]
+    pgpt, _ = gpt.generate_gpt_images(
+        parts, total * sector, sector, num_entries=128,
+        pgpt_region_lba=6, sgpt_region_lba=5)
+
+    out = bk.rebuild_sgpt_from_pgpt(pgpt, total)
+    assert len(out) == 5 * sector
+    assert bk.sgpt_offset(total, len(out), sector) // sector == total - 5
+    # entry_lba 必须指向重建出的表项起点，否则设备读到的是空表
+    assert struct.unpack_from("<Q", out, -sector + 72)[0] == total - 5
+
+
+def test_rebuild_sgpt_rejects_disk_too_small():
+    """设备实测总扇区数比备份 GPT 自身还小时拒绝，不能写出越界的镜像。"""
+    from mtk_gpt import gpt
+    from mtk_gpt.scatter import ResolvedPartition
+
+    sector = 512
+    parts = [ResolvedPartition("boot_a", 0x100, 0x150, 0)]
+    pgpt, _ = gpt.generate_gpt_images(parts, 400 * sector, sector)
+    with pytest.raises(bk.BackupError, match="容不下"):
+        bk.rebuild_sgpt_from_pgpt(pgpt, 10)
 
 
 def test_load_gpt_backup_roundtrip_and_corruption(tmp_path):
