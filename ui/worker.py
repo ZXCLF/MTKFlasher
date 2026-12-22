@@ -201,11 +201,26 @@ class MtkServerSession(QThread):
                 continue
             if kind == "END":
                 parts = payload.split()
-                rc = int(parts[1]) if len(parts) > 1 else -1
-                if self._current and str(self._current["id"]) == (parts[0] if parts else ""):
+                end_id = parts[0] if parts else ""
+                try:
+                    rc = int(parts[1]) if len(parts) > 1 else -1
+                except ValueError:
+                    rc = -1
+                if self._current and str(self._current["id"]) == end_id:
                     text = "".join(self._current["text"])
                     self._current = None
                     self.done.emit(rc, text, False)
+                elif self._current is not None:
+                    # cid 对不上：协议错位（marker 被日志污染、BEGIN/END 交错）。
+                    # 不能静默丢弃——否则这条命令永远等不到 done，主窗口的 busy
+                    # 一直挂着，界面停在"操作中"直到 COMMAND_TIMEOUT_S（4 小时）。
+                    # 按失败收尾，把两个 cid 写进日志便于排查。
+                    self._emit_text(
+                        "\n[SERVER] 协议错位：END cid=%r 与在途命令 cid=%r 不符\n"
+                        % (end_id, self._current["id"]))
+                    self._flush_current(-1, False)
+                # _current 为 None 时是无在途命令的 END（重复 marker，或 FATAL
+                # 已经 flush 过）：忽略，否则会多发一个 done。
                 continue
 
     def _flush_current(self, rc, timed_out):

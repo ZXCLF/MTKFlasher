@@ -60,3 +60,68 @@ def test_queued_command_gets_a_done_when_the_session_exits(monkeypatch, tmp_path
 
     assert got == [(-1, False)], got
     assert s._cmdq.empty()
+
+
+# ---------------- END 的 cid 与在途命令不匹配 ----------------
+# 曾静默丢弃：这条命令永远等不到 done，主窗口 busy 挂着，界面停在"操作中"
+# 直到 COMMAND_TIMEOUT_S（4 小时）。
+
+def _armed():
+    """在途命令 cid=7 的会话（模拟 BEGIN 之后的状态）。"""
+    s = MtkServerSession([], kind="connect")
+    s._ready = True
+    got = []
+    s.done.connect(lambda rc, text, timed_out: got.append((rc, text, timed_out)))
+    s._current = {"id": "7", "text": ["partial"], "size": 7, "deadline": None}
+    return s, got
+
+
+def test_mismatched_end_finishes_the_inflight_command_as_failed():
+    s, got = _armed()
+
+    s._consume("@@MTKFLASH_END 8 0@@")
+
+    assert len(got) == 1, got
+    rc, text, timed_out = got[0]
+    assert rc == -1
+    assert timed_out is False
+    assert text.startswith("partial"), "已收到的输出要随失败一起交回"
+    assert "协议错位" in text, "诊断信息随该命令的输出一起回传"
+    assert s._current is None, "不能留下在途命令"
+
+
+def test_mismatched_end_logs_both_cids():
+    s, out = _armed()
+    s.line.connect(out.append)
+
+    s._consume("@@MTKFLASH_END 8 0@@")
+
+    assert any("协议错位" in t and "'8'" in t and "'7'" in t for t in out), out
+
+
+def test_matching_end_still_reports_the_engine_exit_code():
+    s, got = _armed()
+
+    s._consume("@@MTKFLASH_END 7 0@@")
+
+    assert got == [(0, "partial", False)], got
+
+
+def test_end_without_an_inflight_command_is_ignored():
+    """无在途命令的 END（重复 marker / FATAL 已 flush）不能多发一个 done。"""
+    s = MtkServerSession([], kind="connect")
+    got = []
+    s.done.connect(lambda rc, text, timed_out: got.append(rc))
+
+    s._consume("@@MTKFLASH_END 3 0@@")
+
+    assert got == []
+
+
+def test_non_numeric_end_rc_does_not_raise():
+    """rc 字段被日志污染时不能抛异常把整条会话打断。"""
+    s, got = _armed()
+
+    s._consume("@@MTKFLASH_END 7 abc@@")
+
+    assert got and got[0][0] == -1
