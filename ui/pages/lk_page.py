@@ -396,13 +396,17 @@ class LkPage(QWidget):
         self._fill(stats, write=write)
         ok = sum(1 for s in stats if s[3] == lk.PR_OK)
         already = sum(1 for s in stats if s[3] == lk.PR_ALREADY)
+        # 只要这次真的尝试过落盘（write=True），无论成败都作废风险确认。
+        # 用户已经为这一次写入确认过风险；失败时（写盘失败、运行出错）保留勾选，
+        # 换个输出目录再点一次就能直接过确认框，等于把三条确认变成一次性开关。
+        # 分析（write=False）不写文件，不消费确认。
+        if write:
+            self._reset_acknowledgements()
         if written:
             self.lbl_status.setText("已生成：%s" % os.path.basename(written))
             notify_success(self, "修补完成",
                            "已生成 %s（%d 处修补）。\n\n刷入前请先清除数据。"
                            % (os.path.basename(written), ok))
-            # 一次修补完成即作废确认，下一次必须重新逐条勾选。
-            self._reset_acknowledgements()
         elif rc < 0:
             self.lbl_status.setText("运行出错")
         elif write and ok:

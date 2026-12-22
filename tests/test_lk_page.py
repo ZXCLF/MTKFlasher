@@ -226,6 +226,60 @@ def test_acknowledgements_are_reset_after_a_patch(monkeypatch, tmp_path):
     assert not p.btn_patch.isEnabled(), "一次修补后必须重新确认"
 
 
+def test_acknowledgements_are_reset_after_a_failed_write(monkeypatch, tmp_path):
+    """写盘失败同样要作废确认，否则换个目录再点一次就绕过三条确认。
+
+    用户已经为这一次写入确认过风险；失败后保留勾选，"修补并保存"按钮会随
+    失败分支重新变为可用，再点一次直接过确认框。
+    """
+    p, _got = _fresh_page(monkeypatch)
+    img = tmp_path / "lk.img"
+    img.write_bytes(b"\x00" * 512)
+    p._img = str(img)
+    p.in_out.setText(str(tmp_path))
+    _tick_all_ack(p)
+    assert p.btn_patch.isEnabled()
+
+    # rc=1 但 ok>0 = 命中却没产出文件（读或写失败）
+    p._on_done(1, "错误: 无法写入输出文件: x\n",
+               [("全局状态读取", "d", 0x61B64, lk.PR_OK)], "", write=True)
+
+    assert p.lbl_status.text() == "写盘失败，未生成镜像"
+    assert not any(c.isChecked() for c in p._ack_checkboxes())
+    assert not p.btn_patch.isEnabled(), "失败后必须重新确认风险"
+
+
+def test_acknowledgements_are_reset_after_a_worker_error(monkeypatch, tmp_path):
+    """后台线程抛异常（rc<0）也算一次尝试，同样作废确认。"""
+    p, _got = _fresh_page(monkeypatch)
+    img = tmp_path / "lk.img"
+    img.write_bytes(b"\x00" * 512)
+    p._img = str(img)
+    p.in_out.setText(str(tmp_path))
+    _tick_all_ack(p)
+
+    p._on_done(-1, "运行出错：boom\n", [], "", write=True)
+
+    assert not any(c.isChecked() for c in p._ack_checkboxes())
+    assert not p.btn_patch.isEnabled()
+
+
+def test_analysis_does_not_consume_acknowledgements(monkeypatch, tmp_path):
+    """「分析」不写文件，不该让用户重新勾一遍。"""
+    p, _got = _fresh_page(monkeypatch)
+    img = tmp_path / "lk.img"
+    img.write_bytes(b"\x00" * 512)
+    p._img = str(img)
+    p.in_out.setText(str(tmp_path))
+    _tick_all_ack(p)
+
+    p._on_done(0, "log", [("全局状态读取", "d", 0x61B64, lk.PR_OK)],
+               "", write=False)
+
+    assert all(c.isChecked() for c in p._ack_checkboxes())
+    assert p.btn_patch.isEnabled()
+
+
 def test_acknowledgements_reset_when_the_image_changes(monkeypatch, tmp_path):
     p, _got = _fresh_page(monkeypatch)
     _tick_all_ack(p)
