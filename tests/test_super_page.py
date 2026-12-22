@@ -58,3 +58,23 @@ def test_flash_super_proceeds_when_within_capacity(win, monkeypatch, tmp_path):
     page._flash_super()
     assert errs == []
     assert submitted and submitted[0][:2] == ["w", "super"]
+
+
+@pytest.mark.parametrize("meta", [{}, {"boot": {"size": 4096}},
+                                  {"super": {"size": 0}}])
+def test_flash_super_refuses_when_super_capacity_unknown(win, monkeypatch,
+                                                         tmp_path, meta):
+    """分区表里没有 super（或容量为 0）时必须拒绝，不能跳过容量校验。
+
+    cap==0 时无法判断镜像是否超容量，而引擎按分区扇区数写、超出部分静默截断，
+    super 内的逻辑分区会全部错位。
+    """
+    page, errs = _prepare_flash(win, monkeypatch, tmp_path, b"\x00" * 1024)
+    monkeypatch.setattr(super_page, "is_sparse", lambda p: False)
+    monkeypatch.setattr(win.tab_part, "meta", meta)
+    submitted = []
+    monkeypatch.setattr(win, "run_command",
+                        lambda args, **k: submitted.append(args) or True)
+    page._flash_super()
+    assert submitted == [], "容量未知时不该提交写入"
+    assert errs and "未读到 super 分区容量" in str(errs[0][1])

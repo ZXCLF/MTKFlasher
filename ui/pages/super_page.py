@@ -621,16 +621,28 @@ class SuperPage(QWidget):
                          "直接写入会把稀疏元数据当成真实数据，分区内容会坏掉。\n"
                          "请先展开成 raw 再刷写。" % os.path.basename(img))
             return
+        # super 是关键大分区，刷错=开不了机，强制二次确认。
+        # 容量校验必须在确认之前、且不能跳过：cap==0 说明分区表里没有 super
+        # （没读到表 / 表损坏 / 该机型无动态分区），此时既无法校验镜像是否超容量，
+        # 按名 w 也必然 "Couldn't detect partition"。宁可拒绝并要求重读分区表，
+        # 也不要让"引擎静默截断 + 用户以为刷成功"的组合出现。
         cap = int((self.main.tab_part.meta.get("super") or {}).get("size") or 0)
         size = os.path.getsize(img)
-        if cap and size > cap:
+        if not cap:
+            notify_error(self, "未读到 super 分区容量，已拒绝刷写",
+                         "当前分区表里没有 super 分区（或分区表尚未读取）。\n"
+                         "无法校验镜像是否超出分区容量，超出部分会被引擎静默截断，"
+                         "super 内的逻辑分区会全部错位。\n\n"
+                         "请先在「分区表」页重新读取分区表，确认设备确有 super 分区"
+                         "（大小 %s）后再刷写。" % hsize(size))
+            return
+        if size > cap:
             notify_error(self, "镜像超过 super 分区容量，已拒绝刷写",
                          "镜像 %s 为 %s，超过设备 super 分区容量 %s。\n"
                          "超出部分会被静默截断，super 内的逻辑分区会全部错位。\n"
                          "请确认 super_def.json 与固件包匹配，或缩小分区布局。"
                          % (os.path.basename(img), hsize(size), hsize(cap)))
             return
-        # super 是关键大分区，刷错=开不了机，强制二次确认
         if not confirm(self, "危险：刷写 super 分区",
                        "将把以下镜像写入设备 super 分区（%s）：\n%s\n\n"
                        "super 含全部动态分区（system/vendor/odm/my_* 等），刷错或写入不匹配"
