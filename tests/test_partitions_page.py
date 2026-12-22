@@ -220,6 +220,70 @@ def test_detect_slot_marks_both_steps_best_effort(win, monkeypatch):
     assert all(len(step) > 2 and step[2] for step in captured[0])
 
 
+# ---------------- 切槽：本地改字节再写回 ----------------
+
+def test_slot_switch_patches_the_flag_and_writes_it_back(win, tmp_path, monkeypatch):
+    """读回 misc → 改 0x800 两字节 → 写回，且写回的是改过的内容。"""
+    page = win.tab_part
+    misc = tmp_path / "misc_switch.bin"
+    misc.write_bytes(b"\x00" * 0x800 + b"_a" + b"\x00" * 0x100)
+    page._slot_target = "_b"
+
+    submitted = []
+    monkeypatch.setattr(win, "run_command",
+                        lambda args, **k: submitted.append(args) or True)
+    monkeypatch.setattr(partitions_page, "notify_error",
+                        lambda *a, **k: pytest.fail("不该报错：%s" % (a,)))
+    monkeypatch.setattr(partitions_page, "notify_success", lambda *a, **k: None)
+
+    page._slot_switch_write(str(misc), 0)
+
+    assert misc.read_bytes()[0x800:0x802] == b"_b"
+    assert submitted and submitted[0][:2] == ["w", "misc"]
+
+
+def test_slot_switch_refuses_a_short_misc(win, tmp_path, monkeypatch):
+    """misc 短于 0x802 时定位不到槽位标志，必须中止且不提交写命令。"""
+    page = win.tab_part
+    misc = tmp_path / "misc_switch.bin"
+    misc.write_bytes(b"\x00" * 0x100)
+    page._slot_target = "_b"
+
+    errors = []
+    monkeypatch.setattr(partitions_page, "notify_error",
+                        lambda *a, **k: errors.append(a[2]))
+    submitted = []
+    monkeypatch.setattr(win, "run_command",
+                        lambda args, **k: submitted.append(args) or True)
+
+    page._slot_switch_write(str(misc), 0)
+
+    assert submitted == [], "短文件不能写回设备"
+    assert errors and "长度不足" in errors[0]
+
+
+def test_slot_switch_does_not_touch_the_file_when_the_read_failed(win, tmp_path,
+                                                                  monkeypatch):
+    """读 misc 失败（rc!=0）时盘上是半截文件，不能改也不能写回。"""
+    page = win.tab_part
+    misc = tmp_path / "misc_switch.bin"
+    misc.write_bytes(b"\x00" * 0x100)
+    before = misc.read_bytes()
+
+    errors = []
+    monkeypatch.setattr(partitions_page, "notify_error",
+                        lambda *a, **k: errors.append(a[2]))
+    submitted = []
+    monkeypatch.setattr(win, "run_command",
+                        lambda args, **k: submitted.append(args) or True)
+
+    page._slot_switch_write(str(misc), -2)
+
+    assert misc.read_bytes() == before
+    assert submitted == []
+    assert errors and "读取 misc 失败" in errors[0]
+
+
 def test_streamed_partition_row_shows_real_size(win):
     """流式解析期间的行要显示真实偏移/大小/类型，并存入同形的 meta。"""
     page = win.tab_part

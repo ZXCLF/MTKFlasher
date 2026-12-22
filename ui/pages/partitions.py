@@ -790,7 +790,8 @@ class PartitionPage(QWidget):
             notify_error(self, "切槽失败", "读取 misc 失败（退出码 %s）。" % rc)
             return
         try:
-            data = bytearray(open(path, "rb").read())
+            with open(path, "rb") as f:
+                data = bytearray(f.read())
             if len(data) < 0x802:
                 raise ValueError("misc 长度不足（<0x802），定位不到槽位标志。")
             data[0x800:0x802] = self._slot_target.encode("ascii")
