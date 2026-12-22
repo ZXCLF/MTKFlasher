@@ -25,7 +25,7 @@ from .. import rawaddr
 class RawAddressDialog(QDialog):
     """自定义绝对地址读写对话框。accept 后用 plan() 取校验过的命令计划。"""
 
-    def __init__(self, parent=None, boot_sizes=None):
+    def __init__(self, parent=None, boot_sizes=None, disk_size=0):
         super().__init__(parent)
         self.setWindowTitle("自定义绝对地址读写")
         self.resize(520, 380)
@@ -33,6 +33,8 @@ class RawAddressDialog(QDialog):
         # {"boot1": 字节数, "boot2": 字节数}：写 boot 硬件区时的容量上限，
         # 由调用方从 DA 探测结果传入（未知时用 4MB 默认值）。
         self._boot_sizes = dict(boot_sizes or {})
+        # USER 单元的整盘容量（0 = 未知，跳过越界校验）。
+        self._disk_size = int(disk_size or 0)
         # 关键：裸 QDialog 不会自动吃 qfluentwidgets 的主题样式（app 级 QSS 极简、
         # 无 QDialog 背景），且它的 parent 是被 transparent_scroll 包住、
         # background: transparent 的分区表页——qfluentwidgets 的 DIALOG 样式用半透明
@@ -128,7 +130,8 @@ class RawAddressDialog(QDialog):
                 self.in_size.text(),
                 self.in_file.text(),
                 write=write,
-                region_size=self._boot_sizes.get(rawaddr.UNITS.get(unit.upper()), 0))
+                region_size=self._boot_sizes.get(rawaddr.UNITS.get(unit.upper()), 0),
+                disk_size=self._disk_size)
         except ValueError as e:
             from ..fluent import notify_error
             notify_error(self, "参数有误", str(e))

@@ -38,7 +38,8 @@ def _hex(v, name):
     return int(s, 16)
 
 
-def prepare(unit, start, size, filename, write=False, region_size=0):
+def prepare(unit, start, size, filename, write=False, region_size=0,
+            disk_size=0):
     """校验参数并生成一条 mtkclient ro/wo 命令。
 
     unit     — USER / BOOT_1 / BOOT_2（决定 --parttype）
@@ -49,6 +50,9 @@ def prepare(unit, start, size, filename, write=False, region_size=0):
     write    — False=读取（ro），True=写入（wo）
     region_size — 写入 boot 硬件区时该区的实际容量（0 = 未知，跳过校验）。
                boot1/boot2 走裸写、不 clamp 到区容量，超出会溢出覆盖相邻存储。
+    disk_size — USER 单元的整盘容量（0 = 未知，跳过校验）。绝对地址可寻址到
+               盘尾之外，引擎不会拦：它只按 DA 的 parttype 容量 clamp length，
+               起始地址越界时行为取决于固件，故在这里先按「start+size ≤ 盘容量」把关。
 
     返回 dict：{unit, parttype, start, size, file, args}；args 可直接喂 run_command。
     校验失败抛 ValueError，由调用方（对话框）转成 notify_error。
@@ -81,6 +85,15 @@ def prepare(unit, start, size, filename, write=False, region_size=0):
             "写入范围 %d 字节超过 %s 引导区容量 %d 字节：\n"
             "boot 区走裸写、不按区容量截断，超出部分会溢出覆盖相邻存储导致硬砖。"
             % (size_i, parttype, region_size))
+    # USER 单元：范围必须落在整盘之内。绝对地址可越过盘尾，越界写的后果取决于
+    # 固件（报错、回绕或覆盖 LU 之后的区域），都不可接受，故直接拒绝。
+    if not parttype and disk_size and disk_size > 0:
+        if start_i + size_i > disk_size:
+            raise ValueError(
+                "写入/读取范围越界：起始 0x%x + 大小 0x%x = 0x%x 超过整盘容量 0x%x。\n"
+                "绝对地址可寻址到盘尾之外，越界操作的后果不可预期。"
+                "请确认起始地址与大小（整盘容量取自设备实测）。"
+                % (start_i, size_i, start_i + size_i, disk_size))
     args = ["wo" if write else "ro", "0x%x" % start_i, "0x%x" % size_i, filename]
     if parttype:
         args += ["--parttype", parttype]

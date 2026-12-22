@@ -206,3 +206,48 @@ def test_boot_region_read_not_limited(tmp_path):
     plan = rawaddr.prepare("BOOT_2", "0x0", "0x200000", str(tmp_path / "o.bin"),
                            write=False, region_size=0x100000)
     assert plan["args"][0] == "ro"
+
+
+# ---------------- USER 单元的整盘越界校验 ----------------
+# 绝对地址可寻址到盘尾之外；引擎只按 parttype 容量 clamp length，起始地址越界
+# 的行为取决于固件（报错 / 回绕 / 覆盖 LU 之后的区域），都不可接受。
+
+def test_user_write_past_disk_end_rejected(tmp_path):
+    src = tmp_path / "x.bin"
+    src.write_bytes(b"\x00" * 0x1000)
+    with pytest.raises(ValueError) as e:
+        rawaddr.prepare("USER", "0x10000000", "0x1000", str(src), write=True,
+                        disk_size=0x10000100)
+    assert "越界" in str(e.value)
+
+
+def test_user_write_exactly_at_disk_end_ok(tmp_path):
+    src = tmp_path / "x.bin"
+    src.write_bytes(b"\x00" * 0x1000)
+    plan = rawaddr.prepare("USER", "0x0ffff000", "0x1000", str(src), write=True,
+                           disk_size=0x10000000)
+    assert plan["size"] == 0x1000
+
+
+def test_user_read_past_disk_end_rejected(tmp_path):
+    """读取同样拦：越界读会拿到固件返回的任意内容，写进文件就是坏备份。"""
+    with pytest.raises(ValueError) as e:
+        rawaddr.prepare("USER", "0x0", "0x2000", str(tmp_path / "o.bin"),
+                        write=False, disk_size=0x1000)
+    assert "越界" in str(e.value)
+
+
+def test_user_bounds_skipped_when_disk_size_unknown(tmp_path):
+    """盘容量未知（未读分区表）时不误拦，交由引擎报错。"""
+    plan = rawaddr.prepare("USER", "0x0", "0x1000", str(tmp_path / "o.bin"),
+                           write=False, disk_size=0)
+    assert plan["size"] == 0x1000
+
+
+def test_boot_region_uses_region_size_not_disk_size(tmp_path):
+    """boot1/boot2 是独立硬件区，start 相对该区起点，不该按整盘容量判断。"""
+    src = tmp_path / "pl.bin"
+    src.write_bytes(b"\x00" * 0x1000)
+    plan = rawaddr.prepare("BOOT_1", "0x0", "0x1000", str(src), write=True,
+                           region_size=0x100000, disk_size=0x100)
+    assert plan["parttype"] == "boot1"

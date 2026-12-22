@@ -546,7 +546,8 @@ class PartitionPage(QWidget):
         # 写入路径同一口径）。
         dlg = RawAddressDialog(self, boot_sizes={
             b: bk.preloader_region_size(md, b) or bk.PRELOADER_REGION_SIZE
-            for b in ("boot1", "boot2")})
+            for b in ("boot1", "boot2")},
+            disk_size=int(md.get("disk_size") or 0))
         if dlg.exec() != QDialog.Accepted:
             return
         plan = dlg.plan()
