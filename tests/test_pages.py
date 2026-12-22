@@ -160,6 +160,21 @@ def test_backup_manifest_rejects_missing_file(win, tmp_path):
     assert "boot_a" in str(ei.value)
 
 
+def test_backup_manifest_rejects_empty_file_when_size_unknown(win, tmp_path):
+    """分区容量未知（size 为 0）时，0 字节文件同样要拦下。
+
+    "got < want" 在 want == 0 时恒为假，空文件会溜进 manifest；它 SHA256 自洽、
+    生成时校验通过，直到真要恢复才被 verify_backup 拒掉——把问题推迟到最坏的
+    时刻。verify_backup 对 0 字节是一律拒绝的，备份侧必须同口径。
+    """
+    from ui import backup
+    (tmp_path / "nvram.bin").write_bytes(b"")
+    sel = [{"name": "nvram", "start_lba": 0, "size": 0}]     # 容量未知
+    with pytest.raises(backup.BackupError) as ei:
+        win.tab_backup._write_manifest(str(tmp_path), sel)
+    assert "nvram" in str(ei.value) and "空" in str(ei.value)
+
+
 # ---------------- 刷写页：设备容量按 payload 的 A/B 名解析 ----------------
 # payload 用无后缀名（boot），设备 GPT 上是 boot_a/boot_b；容量校验必须按
 # 解析后的设备名取，否则取不到容量 = 不做校验。

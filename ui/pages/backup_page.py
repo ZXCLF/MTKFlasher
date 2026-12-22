@@ -430,7 +430,15 @@ class BackupPage(QWidget):
                 short.append("%s（文件不存在）" % r["name"])
                 continue
             got = os.path.getsize(p)
-            if want and got < want:
+            # 0 字节一律拒绝，与 verify_backup 同口径：分区容量未知（want == 0，
+            # 例如从散包或不完整 GPT 刷新出来的行）时，"got < want" 恒为假，
+            # 引擎读失败留下的空文件就会被登记进 manifest。这样得到的备份
+            # SHA256 自洽、当时校验通过，直到真要恢复时才被拒——把问题推迟到
+            # 最糟糕的时刻。写回时 writeflash 还会把长度补齐到 512，等于把
+            # 分区头部清成 0。
+            if got == 0:
+                short.append("%s（文件为空，读取可能失败）" % r["name"])
+            elif want and got < want:
                 short.append("%s（读到 %d / 分区 %d 字节）" % (r["name"], got, want))
         if short:
             raise backup.BackupError(
