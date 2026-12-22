@@ -291,9 +291,12 @@ def disk_guid_from_pgpt(pgpt_path):
         raw = data[hdr_off + 56:hdr_off + 72]
         if len(raw) != 16:
             return ""
-        # GUID 混合端序：前 3 字段小端，后 2 字段大端
+        # GUID 混合端序：前 3 字段（Data1/2/3）小端，后 2 字段大端。
+        # Data4 是 clock_seq 的高/低两字节，字符串形式就是它们的书写顺序，
+        # 不能再反转——反转后得到的是字节序颠倒的伪 GUID，与所有外部工具
+        # （fdisk、mtkclient、GPT 生成器）读出的值都不一致。
         d1, d2, d3 = struct.unpack("<IHH", raw[0:8])
-        d4 = raw[8:10][::-1].hex()
+        d4 = raw[8:10].hex()
         d5 = raw[10:16].hex()
         guid = "%08x-%04x-%04x-%s-%s" % (d1, d2, d3, d4, d5)
         return guid if guid_comparable(guid) else ""

@@ -420,6 +420,50 @@ def test_guid_comparable_accepts_real_guid():
     assert bk.guid_comparable("00000000-0000-0000-0000-000000000001") is True
 
 
+# ---------------- disk_guid_from_pgpt：必须与外部工具读出的值一致 ----------------
+# GPT 的 GUID 是混合端序：前 3 字段小端，后 2 字段大端。Data4 是 clock_seq 的
+# 高/低两字节，字符串形式就是书写顺序，不能再反转。曾把 Data4 反转，得到的
+# 伪 GUID 与 fdisk / mtkclient / 本仓库生成器全部对不上。
+
+@pytest.mark.parametrize("sector", [512, 4096])
+@pytest.mark.parametrize("guid_str", [
+    "11223344-5566-7788-99aa-bbccddeeff00",   # Data4 = 99aa，反转后能看出区别
+    "00000000-0000-0000-0000-000000000001",
+    "deadbeef-cafe-babe-1234-56789abcdef0",
+])
+def test_disk_guid_from_pgpt_matches_uuid_bytes_le(tmp_path, sector, guid_str):
+    import uuid
+    from mtk_gpt import gpt
+    from mtk_gpt.scatter import ResolvedPartition
+
+    guid = uuid.UUID(guid_str)
+    entries_sectors = -(-(128 * 128) // sector)
+    parts = [ResolvedPartition("boot_a", 0x100, 0x200, 0)]
+    pgpt, _ = gpt.generate_gpt_images(
+        parts, 200000 * sector, sector, num_entries=128,
+        disk_guid=guid.bytes_le,
+        pgpt_region_lba=2 + entries_sectors,
+        sgpt_region_lba=entries_sectors + 1)
+    path = tmp_path / "PGPT.img"
+    path.write_bytes(pgpt)
+
+    assert bk.disk_guid_from_pgpt(str(path)).upper() == guid_str.upper()
+
+
+def test_disk_guid_from_pgpt_skips_allzero_guid(tmp_path):
+    """MTK 设备磁盘 GUID 恒为 0，解析成空串（恢复时跳过校验）。"""
+    from mtk_gpt import gpt
+    from mtk_gpt.scatter import ResolvedPartition
+
+    parts = [ResolvedPartition("boot_a", 0x100, 0x200, 0)]
+    pgpt, _ = gpt.generate_gpt_images(parts, 200000 * 512, 512,
+                                      disk_guid=b"\x00" * 16)
+    path = tmp_path / "PGPT.img"
+    path.write_bytes(pgpt)
+
+    assert bk.disk_guid_from_pgpt(str(path)) == ""
+
+
 # ---------------- 分区起始扇区一致性 ----------------
 
 def _manifest_offsets(items):
