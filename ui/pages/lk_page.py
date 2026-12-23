@@ -129,14 +129,14 @@ class LkPage(QWidget):
         v.addWidget(gcat)
 
         # ---- 风险确认：修补前必须逐条勾选，"修补并保存"才可用
-        gack = Card("风险确认（逐条勾选后才能修补）")
+        gack = Card("风险确认")
         g = gack.body
         self.chk_ack_understand = CheckBox(
             "我知道我在做什么，也明白这意味什么：刷入后设备可能变砖、丢数据，"
-            "BL 锁定状态会改变。")
+            "对外显示的 BL 锁定状态会改变。")
         self.chk_ack_unlocked = CheckBox(
             "我知道当前手机处于解锁状态：引导加载程序解锁时（seccfg），"
-            "Preloader 会跳过对 bl2_ext 分区的校验。")
+            "Preloader 会跳过对 bl2_ext 分区的校验。（设备适用于 fenrir 漏洞）")
         self.chk_ack_bl2 = CheckBox(self._ACK_BL2)
         for c in (self.chk_ack_understand, self.chk_ack_unlocked, self.chk_ack_bl2):
             c.setChecked(False)
