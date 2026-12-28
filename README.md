@@ -7,6 +7,21 @@
 > `nvram` / `nvdata` / `persist` / `seccfg` / `frp` 等关键分区。作者不对变砖、
 > 数据丢失、IMEI 或校准数据丢失负责。仅用于**你自己拥有或获授权的设备**。
 
+> [!IMPORTANT]
+> **代码来源与复用声明（GPL-3.0 合规）**
+> 本项目部分代码复用自 **[kazaf080726/MTK9400-Pro](https://github.com/kazaf080726/MTK9400-Pro)**（旧版 v1.0.0，GPL-3.0 许可）。复用范围集中在纯逻辑层：
+>
+> | 模块 | 复用的内容 |
+> |---|---|
+> | `ui/session.py` | mtkclient 日志解析器：`Session` 状态机、步骤/进度解析、设备与分区元数据累积、正则集合 |
+> | `ui/sparse.py` | Android sparse 镜像展开：头部校验、RAW / FILL / DONT_CARE / CRC32 chunk 处理与容量上限 |
+> | `ui/worker.py` | 子进程运行机制：命令构建、stdout 读取线程与队列、超时循环、进程树清理 |
+> | `ui/backup.py` | 备份清单（manifest）读写、SHA256 校验、恢复计划与分区选择 |
+> | `ui/rawaddr.py` | 绝对地址读写命令生成：地址校验、`--parttype` 参数、命令描述 |
+> | `ui/state.py` | `AppState` 枚举与 `StateMachine` 观察者骨架 |
+>
+> 上述模块中的中文提示文案亦随逻辑一并沿用。MTK9400-Pro 与本项目均以 **GPL-3.0** 发布，本项目完整源码见本仓库，并保留原项目版权与许可声明。
+
 <div align="center">
   <a href="#安装"><img alt="License: GPL v3" src="https://img.shields.io/badge/License-GPLv3-blue.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey">
@@ -267,5 +282,7 @@ main.py                 # 入口：GUI 启动 / --selftest 自检 / Windows 自�
 ## 许可证
 
 [GPL-3.0](LICENSE) © 基于 [bkerler/mtkclient](https://github.com/bkerler/mtkclient)
+
+部分逻辑代码复用自 [kazaf080726/MTK9400-Pro](https://github.com/kazaf080726/MTK9400-Pro)（旧版 v1.0.0，GPL-3.0），具体模块见文首「代码来源与复用声明」。
 
 第三方组件：Qt / PySide6（LGPLv3）、QFluentWidgets、payload-dumper、AOSP lp 工具等，详见各组件许可。
