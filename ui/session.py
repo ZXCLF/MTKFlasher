@@ -1,18 +1,19 @@
 # -*- coding: utf-8 -*-
-"""mtkclient 日志解析器（UI 2.0）。
+"""mtkclient 输出解析：设备信息 / 步骤时间线 / 进度 / 分区表。
 
-把 mtk.py 子进程的原始输出解析成：设备信息 + 步骤时间线 + 进度 + 分区表。
-纯逻辑、不依赖 Qt，便于单独测试。
+纯逻辑、不依赖 Qt。把子进程的原始输出逐段喂给 Session.feed()，得到结构化事件
+（设备字段、步骤状态、进度、分区），界面只消费这些事件。
 """
 import re
 from collections import deque
 
 from .util import ANSI_RE, PCT_RE
 
-# ---------------- 输出清洗 ----------------
+MAX_RAW_LINES = 5000
+
 RE_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
-# ---------------- 设备 / DA 阶段 ----------------
+# 设备 / DA 阶段
 RE_DEVICE = re.compile(r"Device detected")
 RE_MODE = re.compile(r"Detected (\w+) mode")
 RE_CPU = re.compile(r"CPU:\s+(.+?)\s*$")
@@ -31,20 +32,17 @@ RE_DA2OK = re.compile(r"Successfully (?:booted to|uploaded) stage 2|DA Stage 2 s
 RE_SLA_OK = re.compile(r"SLA (?:Signature|Key) was accepted")
 RE_SLA_FAIL = re.compile(r"SLA (?:Signature|Key) was not accepted")
 
-# ---------------- GPT / 分区 ----------------
+# GPT / 分区
 RE_GPT = re.compile(r"GPT Table:")
 RE_DISK = re.compile(r"Total disk size:\s*(0x[0-9A-Fa-f]+)")
 RE_TOTAL = re.compile(r"Total disk size:\s*0x[0-9A-Fa-f]+,\s*sectors:\s*(0x[0-9A-Fa-f]+)")
-# mtkclient 分区表两种打印格式：
-#   XML DA (mt6991 等): "misc:      Offset 0x…, Length 0x…, Flags 0x…, UUID …, Type …"  (名字带冒号)
-#   legacy DA:          "misc        Offset 0x…, Length 0x…, Flags 0x…[, UUID …, Type …]"  (名字后是空格)
-# 名字捕获排除冒号，冒号单独可选，兼容两种。
+# 分区行有两种打印格式：名字带冒号（XML DA）或名字后直接是空格（legacy DA）。
 RE_PART = re.compile(r"^([^\s:]+):?\s+Offset 0x([0-9A-Fa-f]+),\s+Length 0x([0-9A-Fa-f]+)"
                      r"(?:,\s+Flags 0x([0-9A-Fa-f]+))?"
                      r"(?:,\s+UUID (\S+))?"
                      r"(?:,\s+Type (.+?))?\s*$")
 
-# ---------------- 进度 / 结果 ----------------
+# 进度 / 结果
 RE_DUMP = re.compile(r"Dumped sector (\d+) with sector count (\d+) as (.+?)\.")
 RE_SAVED = re.compile(r"Successfully (?:saved|wrote|wrote to)")
 RE_HANDSHAKE_FAIL = re.compile(r"Handshake failed")
@@ -52,30 +50,44 @@ RE_DA_FAIL = re.compile(r"Failed to upload da|No valid da loader|Couldn't load d
 RE_RESET = re.compile(r"Reset command was sent")
 RE_WAIT = re.compile(r"Waiting for PreLoader|Waiting for BootRom|VCOM")
 RE_POWEROFF = re.compile(r"Power off the phone")
-# 引擎的失败只打日志、不改退出码（rc 仍是 0），必须由解析器识别，否则 UI 会把
-# "根本没做成"显示成完成。每种命令打印的串都不同，必须全覆盖：
-#   w <名>      Failed to write <file> to sector N ...        (da_write)
-#   wo <地址>   Failed to write <file> to offset 0x... ...    (da_wo；随后 close() -> exit(0))
-#   r/rs/ro     Failed to dump sector/offset ...             (da_read / da_rs / da_ro)
-#   e/es/ess    Failed to format sector ... / Error on format (da_erase / da_es)
-# 只认 w 一种的后果实测过：读失败留下的半截镜像被登记成有效备份（SHA256 自洽，
-# 恢复时必然放行）、擦除失败显示完成、preloader/GPT 裸写失败显示完成。
+# 引擎失败只打日志、退出码仍为 0，必须由解析器判失败，否则界面显示成"完成"。
+# 各命令的失败串：
+#   w <名>      Failed to write <file> to sector N ...
+#   wo <地址>   Failed to write <file> to offset 0x...
+#   r/rs/ro     Failed to dump sector/offset ...
+#   e/es/ess    Failed to format sector ... / Error on format
 RE_PART_MISSING = re.compile(r"Couldn't detect partition")
 RE_FAILED = re.compile(
     r"Failed to write .* to (?:sector|offset)|Failed to write data"
     r"|Failed to dump (?:sector|offset)|Failed to format|Error on format")
 RE_ERROR = re.compile(r"\[LIB\]: (.+)$")
-MAX_RAW_LINES = 5000
+
+_PROGRESS_WORDS = ("upload", "stage 2", "dump", "writ", "read", "eras", "wrot")
+
+_DEVICE_FIELDS = ("chip", "hwcode", "hwsub", "mode", "hwver", "swver",
+                  "sbc", "daa", "disk", "target", "model")
+
+_HW_FIELDS = (
+    (RE_HWCODE, "hwcode"),
+    (RE_HWSUB, "hwsub"),
+    (RE_HWVER, "hwver"),
+    (RE_SWVER, "swver"),
+    (RE_SBC, "sbc"),
+    (RE_DAA, "daa"),
+    (RE_TARGETCFG, "target"),
+)
 
 
 def clean(text):
     """去掉 ANSI 颜色码和控制字符。"""
-    text = ANSI_RE.sub("", text)
-    text = RE_CTRL.sub("", text)
-    return text
+    return RE_CTRL.sub("", ANSI_RE.sub("", text))
 
 
-# ---------------- 步骤模板（mtkclient 通用流程）----------------
+def _device_event(field, value):
+    return {"type": "device", "field": field, "value": value}
+
+
+# 步骤模板：mtkclient 通用流程
 _CONN_STEPS = [
     ("handshake", "建立握手", "正在和 preloader/bootrom 通信"),
     ("target", "读取芯片信息", "识别 CPU 型号、硬件代码"),
@@ -84,12 +96,18 @@ _CONN_STEPS = [
     ("sla", "安全校验", "SLA / DAA 校验"),
     ("gpt", "读取分区表", "拿到整机分区布局"),
 ]
+_OP_STEP = {
+    "read": ("读取分区", "把分区内容读出并写入文件"),
+    "write": ("写入分区", "把镜像写进手机，切勿断电"),
+    "erase": ("擦除分区", "清除指定分区内容"),
+    "reset": ("重启设备", "让手机重新启动"),
+}
 OP_STEPS = {
     "connect": _CONN_STEPS,
-    "read": _CONN_STEPS[:-1] + [("op", "读取分区", "把分区内容读出并写入文件")],
-    "write": _CONN_STEPS[:-1] + [("op", "写入分区", "把镜像写进手机，切勿断电")],
-    "erase": _CONN_STEPS[:-1] + [("op", "擦除分区", "清除指定分区内容")],
-    "reset": _CONN_STEPS[:-1] + [("op", "重启设备", "让手机重新启动")],
+    **{
+        kind: _CONN_STEPS[:-1] + [("op", title, hint)]
+        for kind, (title, hint) in _OP_STEP.items()
+    },
 }
 
 
@@ -107,16 +125,19 @@ class Step(object):
         return "<%s %s>" % (self.key, self.status)
 
 
+# 标记：命中规则但不产生事件（例如重复出现的分区行）。
+_HANDLED = object()
+
+
 class Session(object):
     """一次操作的解析状态。"""
 
     def __init__(self, kind="connect"):
         self.kind = kind
-        self.device = {"chip": "", "hwcode": "", "hwsub": "", "mode": "",
-                       "hwver": "", "swver": "", "sbc": "", "daa": "",
-                       "disk": "", "target": "", "model": ""}
-        self.steps = [Step(k, t, h) for k, t, h in OP_STEPS.get(kind, _CONN_STEPS)]
-        self.step_map = {s.key: s for s in self.steps}
+        self.device = {field: "" for field in _DEVICE_FIELDS}
+        templates = OP_STEPS.get(kind, _CONN_STEPS)
+        self.steps = [Step(key, title, hint) for key, title, hint in templates]
+        self.step_map = {step.key: step for step in self.steps}
         self.progress = 0
         self.percent = 0
         self.partitions = []
@@ -134,37 +155,32 @@ class Session(object):
         self.finished_ok = False
         self.failed = False
         self._buf = ""
-        for s in self.steps:
-            s.status = "pending"
         if self.steps:
             self.steps[0].status = "running"
             self.current_step = self.steps[0].key
 
-    # ---------- 内部
+    # ---------- 步骤维护
     def _step(self, key):
         return self.step_map.get(key)
 
     def _set(self, key, status, detail=None):
-        s = self._step(key)
-        if not s:
+        step = self._step(key)
+        if step is None:
             return
-        s.status = status
+        step.status = status
         if detail is not None:
-            s.detail = detail
+            step.detail = detail
         if status == "running":
             self.current_step = key
 
     def _advance_to(self, key):
         """把 key 之前仍是 running/pending 的步骤标 ok（顺序推进）。"""
-        hit = False
-        for s in self.steps:
-            if s.key == key:
-                hit = True
-                break
-            if s.status in ("running", "pending"):
-                s.status = "ok"
-        if hit:
-            self._set(key, "running")
+        for step in self.steps:
+            if step.key == key:
+                self._set(key, "running")
+                return
+            if step.status in ("running", "pending"):
+                step.status = "ok"
 
     def _op_key(self):
         """本操作真正的收尾步骤 key（read/write/erase/reset/op）。"""
@@ -174,12 +190,11 @@ class Session(object):
         """新命令开始：清掉上一条命令的失败结论与分区表。
 
         server 会话复用同一个解析器。failed/errors/warnings 是"本次命令"的结论，
-        不清会把上一次的失败带进下一条命令的收尾判断（尤其序列里第 1 步失败后
-        第 2 步会被误判失败）。
+        不清会把上一次的失败带进下一条命令的收尾判断。
 
         分区表同样是"本次 printgpt 的输出"：不清则 GPT 重建后再读一次会得到
-        「旧表 ∪ 新表」，旧分区的偏移/大小仍被恢复前的容量校验、按名擦除的扇区数
-        使用。设备信息（芯片/型号/扇区大小）是整机属性，跨命令保留。
+        「旧表 ∪ 新表」，旧分区的偏移/大小仍被容量校验、按名擦除的扇区数使用。
+        设备信息（芯片/型号/扇区大小）是整机属性，跨命令保留。
         """
         self.failed = False
         self.errors = []
@@ -193,14 +208,14 @@ class Session(object):
     # ---------- 主入口
     def feed(self, chunk):
         """喂入一段原始文本（可能被截断），返回本次解析出的事件列表。"""
-        events = []
         text = self._buf + clean(chunk).replace("\r\n", "\n").replace("\r", "\n")
         lines = text.split("\n")
-        self._buf = lines.pop() if lines else ""
+        self._buf = lines.pop()
+        events = []
         for line in lines:
-            ev = self._line(line)
-            if ev:
-                events.append(ev)
+            event = self._line(line)
+            if event is not None:
+                events.append(event)
         return events
 
     def _line(self, line):
@@ -208,123 +223,136 @@ class Session(object):
         if not raw.strip():
             return None
         self.raw_lines.append(raw)
-        s = raw.strip()
+        text = raw.strip()
+        for handler in (self._progress, self._waiting, self._handshake,
+                        self._identity, self._da, self._gpt, self._io,
+                        self._failure):
+            result = handler(text)
+            if result is _HANDLED:
+                return None
+            if result is not None:
+                return result
+        return None
 
-        # 进度百分比（上传/读写阶段）
-        mp = PCT_RE.search(s)
-        if mp:
-            try:
-                pct = int(mp.group(1))
-                low = s.lower()
-                # PCT_RE 已保证行里有 "N.N%"，这里再要求传输类关键字，
-                # 避免 "Battery 42.5%" 之类无关百分比驱动进度条。
-                if any(k in low for k in ("upload", "stage 2", "dump", "writ",
-                                          "read", "eras", "wrot")):
-                    self.progress = max(self.progress, pct)
-                    self.percent = self.progress
-                    return {"type": "progress", "value": pct}
-            except Exception:
-                pass
+    # ---------- 单行规则
+    def _progress(self, text):
+        m = PCT_RE.search(text)
+        if not m:
+            return None
+        try:
+            pct = int(m.group(1))
+        except Exception:
+            return None
+        lower = text.lower()
+        # 行里有 "N.N%" 还不够，必须是传输类进度行，避免无关百分比驱动进度条。
+        if not any(word in lower for word in _PROGRESS_WORDS):
+            return None
+        if pct > self.progress:
+            self.progress = pct
+        self.percent = self.progress
+        return {"type": "progress", "value": pct}
 
-        if RE_WAIT.search(s) or RE_POWEROFF.search(s):
+    def _waiting(self, text):
+        if RE_WAIT.search(text) or RE_POWEROFF.search(text):
             self._set("handshake", "running", "等待手机进入 preloader/bootrom…")
             if "手机还没进入下载模式" not in self.warnings:
                 self.warnings.append("手机还没进入下载模式：请关机后插线，端口只存在数秒")
             return {"type": "waiting"}
+        return None
 
-        if RE_DEVICE.search(s):
+    def _handshake(self, text):
+        if RE_DEVICE.search(text):
             self._set("handshake", "ok", "设备已响应")
             return {"type": "step", "key": "handshake", "status": "ok"}
-
-        if RE_HANDSHAKE_FAIL.search(s):
+        if RE_HANDSHAKE_FAIL.search(text):
             self._set("handshake", "warn", "握手重试中")
             if "握手失败" not in self.warnings:
                 self.warnings.append("握手失败：确认已关机插好线，端口稍纵即逝")
             return {"type": "warn", "text": "握手重试中"}
+        return None
 
-        m = RE_MODE.search(s)
+    def _identity(self, text):
+        m = RE_MODE.search(text)
         if m:
             self.device["mode"] = m.group(1)
-            return {"type": "device", "field": "mode", "value": m.group(1)}
+            return _device_event("mode", m.group(1))
 
-        m = RE_CPU.search(s)
+        m = RE_CPU.search(text)
         if m:
-            self.device["chip"] = m.group(1).strip()
+            chip = m.group(1).strip()
+            self.device["chip"] = chip
             self._advance_to("target")
-            self._set("target", "ok", self.device["chip"])
-            return {"type": "device", "field": "chip", "value": self.device["chip"]}
+            self._set("target", "ok", chip)
+            return _device_event("chip", chip)
 
-        m = RE_MODEL.search(s)
+        m = RE_MODEL.search(text)
         if m:
-            self.device["model"] = m.group(1).strip()
-            return {"type": "device", "field": "model", "value": self.device["model"]}
+            model = m.group(1).strip()
+            self.device["model"] = model
+            return _device_event("model", model)
 
-        for rex, field in ((RE_HWCODE, "hwcode"), (RE_HWSUB, "hwsub"),
-                           (RE_HWVER, "hwver"), (RE_SWVER, "swver"),
-                           (RE_SBC, "sbc"), (RE_DAA, "daa"),
-                           (RE_TARGETCFG, "target")):
-            m = rex.search(s)
+        for pattern, field in _HW_FIELDS:
+            m = pattern.search(text)
             if m:
                 self.device[field] = m.group(1)
-                return {"type": "device", "field": field, "value": m.group(1)}
+                return _device_event(field, m.group(1))
+        return None
 
-        if RE_DA1.search(s):
+    def _da(self, text):
+        if RE_DA1.search(text):
             self._advance_to("da1")
             self._set("da1", "running", "上传中…")
             return {"type": "step", "key": "da1", "status": "running"}
-
-        if RE_DA1OK.search(s):
+        if RE_DA1OK.search(text):
             self._set("da1", "ok", "DA1 已运行")
             return {"type": "step", "key": "da1", "status": "ok"}
-
-        if RE_DA2.search(s):
+        if RE_DA2.search(text):
             self._advance_to("da2")
             self._set("da2", "running", "上传中…")
             self.progress = 0
             return {"type": "step", "key": "da2", "status": "running"}
-
-        if RE_DA2OK.search(s):
+        if RE_DA2OK.search(text):
             self._set("da2", "ok", "DA2 已加载")
             self.progress = 100
             return {"type": "step", "key": "da2", "status": "ok"}
-
-        if RE_SLA_FAIL.search(s):
+        if RE_SLA_FAIL.search(text):
             self.failed = True
             self._set("sla", "fail", "校验失败")
             self.errors.append("SLA 校验失败")
             return {"type": "error", "text": "SLA 校验失败"}
-
-        if RE_SLA_OK.search(s):
+        if RE_SLA_OK.search(text):
             self._set("sla", "ok", "校验通过")
             return {"type": "step", "key": "sla", "status": "ok"}
+        return None
 
-        if RE_GPT.search(s):
+    def _gpt(self, text):
+        if RE_GPT.search(text):
             self._advance_to("gpt")
             self._set("gpt", "running", "解析中…")
             return {"type": "step", "key": "gpt", "status": "running"}
 
-        m = RE_DISK.search(s)
+        m = RE_DISK.search(text)
         if m:
             self.device["disk"] = m.group(1)
             try:
                 self.disk_size = int(m.group(1), 16)
             except Exception:
                 pass
-            mt = RE_TOTAL.search(s)
-            if mt:
+            total = RE_TOTAL.search(text)
+            if total:
                 try:
-                    self.total_sectors = int(mt.group(1), 16)
+                    self.total_sectors = int(total.group(1), 16)
                     if self.total_sectors:
                         self.sector_size = self.disk_size // self.total_sectors
                 except Exception:
                     pass
-            return {"type": "device", "field": "disk", "value": m.group(1)}
+            return _device_event("disk", m.group(1))
 
-        m = RE_PART.match(s)
+        m = RE_PART.match(text)
         if m:
             name = m.group(1)
             if name in self._part_seen:
-                return None
+                return _HANDLED
             self._part_seen.add(name)
             self.partition_count += 1
             try:
@@ -345,48 +373,53 @@ class Session(object):
             if len(self.partitions) < 512:
                 self.partitions.append(name)
             self._set("gpt", "running", "已解析 %d 个分区" % self.partition_count)
-            # 事件带上 offset/size/type：UI 靠它流式填表（缺了就是 0x0 / 0 B），
-            # 也靠它当场拿到该分区的大小（按名擦除的扇区数要用）。
+            # 事件带上 offset/size/type：界面靠它流式填表，也靠它拿到分区大小
+            # （按名擦除的扇区数要用）。
             return {"type": "partition", "name": name,
                     "count": self.partition_count,
                     "offset": offset, "size": size, "part_type": part_type}
+        return None
 
-        m = RE_DUMP.search(s)
+    def _io(self, text):
+        m = RE_DUMP.search(text)
         if m:
-            self._advance_to(self._op_key())
-            self._set(self._op_key(), "running", "已写出 %s" % m.group(3)[-40:])
+            key = self._op_key()
+            self._advance_to(key)
+            self._set(key, "running", "已写出 %s" % m.group(3)[-40:])
             return {"type": "read", "file": m.group(3)}
 
-        if RE_SAVED.search(s):
-            self._set(self._op_key(), "running", s[:60])
-            return {"type": "saved", "text": s[:60]}
+        if RE_SAVED.search(text):
+            self._set(self._op_key(), "running", text[:60])
+            return {"type": "saved", "text": text[:60]}
 
-        if RE_RESET.search(s):
-            self._set(self._op_key(), "ok", "已发送重启命令")
-            return {"type": "step", "key": self._op_key(), "status": "ok"}
+        if RE_RESET.search(text):
+            key = self._op_key()
+            self._set(key, "ok", "已发送重启命令")
+            return {"type": "step", "key": key, "status": "ok"}
+        return None
 
-        if RE_PART_MISSING.search(s) or RE_FAILED.search(s):
+    def _failure(self, text):
+        if RE_PART_MISSING.search(text) or RE_FAILED.search(text):
             self.failed = True
-            msg = s.strip()
-            if len(msg) > 120:
-                msg = msg[:117] + "..."
-            self.errors.append(msg)
-            self._set(self._op_key(), "fail", msg)
-            return {"type": "error", "text": msg}
+            message = text.strip()
+            if len(message) > 120:
+                message = message[:117] + "..."
+            self.errors.append(message)
+            self._set(self._op_key(), "fail", message)
+            return {"type": "error", "text": message}
 
-        if RE_DA_FAIL.search(s):
+        if RE_DA_FAIL.search(text):
             self.failed = True
             self._set("da1", "fail", "DA 加载失败")
             self.errors.append("DA 加载失败：DA 文件不匹配或端口已断开")
             return {"type": "error", "text": "DA 加载失败"}
 
-        m = RE_ERROR.search(s)
+        m = RE_ERROR.search(text)
         if m:
-            msg = m.group(1).strip()
-            if msg and "Timed out" not in msg:
-                self.warnings.append(msg)
-            return {"type": "warn", "text": msg}
-
+            message = m.group(1).strip()
+            if message and "Timed out" not in message:
+                self.warnings.append(message)
+            return {"type": "warn", "text": message}
         return None
 
     # ---------- 收尾
@@ -402,26 +435,27 @@ class Session(object):
                 self._set(self.current_step, "fail", "异常退出 (exit %s)" % rc)
             self.failed = True
             return
-        for s in self.steps:
-            if s.status in ("running", "pending"):
-                s.status = "ok"
+        for step in self.steps:
+            if step.status in ("running", "pending"):
+                step.status = "ok"
         self.finished_ok = True
 
     # ---------- 展示用
     def step_rows(self):
-        return [{"key": s.key, "title": s.title, "hint": s.hint,
-                 "status": s.status, "detail": s.detail} for s in self.steps]
+        return [{"key": step.key, "title": step.title, "hint": step.hint,
+                 "status": step.status, "detail": step.detail}
+                for step in self.steps]
 
     def summary(self):
-        d = self.device
-        bits = []
-        if d.get("chip"):
-            bits.append(d["chip"])
-        if d.get("hwcode"):
-            bits.append("HW " + d["hwcode"])
-        if d.get("mode"):
-            bits.append(d["mode"] + " 模式")
-        return " · ".join(bits)
+        device = self.device
+        parts = []
+        if device.get("chip"):
+            parts.append(device["chip"])
+        if device.get("hwcode"):
+            parts.append("HW " + device["hwcode"])
+        if device.get("mode"):
+            parts.append(device["mode"] + " 模式")
+        return " · ".join(parts)
 
 
 __all__ = ["Step", "Session", "OP_STEPS", "clean"]
