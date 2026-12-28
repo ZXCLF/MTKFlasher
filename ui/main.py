@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (  # noqa: F401  (表格项仍用原生)
     QTableWidgetItem,
 )
 
-from . import config, theme
+from . import config, ports, theme
 from .fluent import (
     PushButton, PrimaryPushButton, ComboBox, ProgressBar, confirm,
     FluentWindow, FluentIcon, Card, FlowLayout,
@@ -538,15 +538,11 @@ class MainWindow(FluentWindow):
     # ---------------- 动作
     def _ports_now(self):
         """枚举当前系统串口，返回 [(设备名, 描述), ...]。"""
-        out = []
         try:
-            import serial.tools.list_ports
-            for p in sorted(serial.tools.list_ports.comports(),
-                            key=lambda x: x.device):
-                out.append((p.device, p.description or p.device))
-        except Exception as e:
-            self.append_log("[端口] 枚举失败: %s\n" % e)
-        return out
+            return ports.list_serial_ports()
+        except Exception as exc:
+            self.append_log("[端口] 枚举失败: %s\n" % exc)
+            return []
 
     def refresh_ports(self):
         """按连接模式填充端口下拉。
@@ -557,8 +553,8 @@ class MainWindow(FluentWindow):
         """
         mode = self.cmb_mode.currentData() if hasattr(self, "cmb_mode") else "usb"
         usb_lbl = self._usb_label
-        ports = self._ports_now()
-        names = [d for d, _x in ports]
+        found = self._ports_now()
+        names = [device for device, _desc in found]
 
         self.cmb_port.blockSignals(True)
         self.cmb_port.clear()
@@ -577,16 +573,11 @@ class MainWindow(FluentWindow):
             self.append_log("[端口] COM 模式，但未检测到 COM 口\n")
             return
 
-        for dev, desc in ports:
+        for dev, desc in found:
             self.cmb_port.addItem("%s  %s" % (dev, desc), userData=dev)
 
         # 自动选 MediaTek/Preloader 口（免驱动串口）
-        pick = ""
-        for dev, desc in ports:
-            low = desc.lower()
-            if "mediatek" in low or "preloader" in low:
-                pick = dev
-                break
+        pick = ports.pick_mediatek_port(found) or ""
         if pick:
             idx = self.cmb_port.findData(pick)
             if idx >= 0:
@@ -624,8 +615,8 @@ class MainWindow(FluentWindow):
         mode = self.cmb_mode.currentData() if hasattr(self, "cmb_mode") else "usb"
         if mode != "com":
             return   # WinUSB 模式不用 COM，无需跟进
-        ports = self._ports_now()
-        names = [d for d, _x in ports]
+        found = self._ports_now()
+        names = [device for device, _desc in found]
         if getattr(self, "_last_port_names", None) == names:
             return   # 端口没变
         self._last_port_names = names
@@ -708,17 +699,9 @@ class MainWindow(FluentWindow):
                             "请确认设备管理器出现 Preloader COM 口\n"
                             % (self.WATCH_TIMEOUT_S // 60))
             return
-        ports = self._ports_now()
-        new = [d for d, _x in ports if d not in self._watch_base]
-        if not new:
+        pick = ports.pick_new_port(self._ports_now(), self._watch_base)
+        if not pick:
             return
-        # 新口里优先 MediaTek/Preloader，其次第一个新口
-        pick = new[0]
-        for d, desc in ports:
-            if d in new and ("mediatek" in desc.lower()
-                             or "preloader" in desc.lower()):
-                pick = d
-                break
         self.watch_timer.stop()
         self.append_log("[端口] 发现新 COM 口，立即连接：%s\n" % pick)
         self._start_connect(pick)
