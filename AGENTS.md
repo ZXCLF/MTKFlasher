@@ -27,13 +27,15 @@ vendored 的 `mtkclient/`。用户可见文档见 `README.md`，这里只写容�
 
 GUI 不直接调 mtkclient 的 API，而是起 `mtk.py server` 子进程并复用一次 DA 会话：
 
-- `ui/worker.py:MtkServerSession` 通过 stdin 写入 `<cid>\t<shlex 参数>`，引擎回
-  `@@MTKFLASH_*(...)@@` marker（`READY` / `STORAGE` / `BEGIN` / `END` / `FATAL` / `ERROR`）
-  作为每条命令的输出边界。`ERROR` 不在 `RE_MTKFLASH` 里，只作普通文本转发，所以
-  收尾必须 `_flush_buffer()`，否则最后的失败原因会丢。
-- 该协议实现在 `mtkclient/Library/mtk_main.py` 的 `cmd == "server"` 分支，属于本仓库
-  对上游的本地改动（上游没有）。改这段必须保持 marker 格式，`tests/test_worker.py`
-  只覆盖缓冲逻辑。
+- `ui/worker.py:MtkServerSession` 通过 stdin 每行写一个 JSON 对象
+  `{"id": <int>, "args": [...]}`；引擎在 stdout 用 `@@MTKFLASH@@` 开头的 JSON 行
+  回报控制消息（`ready` / `fatal` / `storage` / `begin` / `error` / `end`），其余
+  文本都是日志。`end` 带 `id` 与 `rc`，是每条命令的输出边界；命令内异常走 `error`。
+  收尾必须 `_flush_buffer()`，否则进程退出时未收完的日志行会丢。
+- 该协议实现在 `mtkclient/Library/da_server.py`（`DaServerProtocol`），由
+  `mtkclient/Library/mtk_main.py` 的 `cmd == "server"` 分支调用，属于本仓库对上游的
+  本地改动（上游没有）。两侧 JSON 格式必须一致，`tests/test_worker.py` 与
+  `tests/test_server_protocol.py` 分别覆盖 worker 侧和引擎侧。
 - 引擎写失败常只打日志、退出码仍为 0（如 `da_write` 找不到分区）。失败判定靠
   `ui/session.py` 的 `RE_PART_MISSING` / `RE_WRITE_FAILED`，不要只信 returncode。
 - 危险分区只有一处来源：`ui/backup.py:danger_reason()`。写/擦路径都必须经过它，

@@ -1,22 +1,30 @@
 # -*- coding: utf-8 -*-
-"""mtkclient 子进程封装（UI 2.0）。
+"""mtkclient 子进程封装：常驻 server 会话。
 
-界面只和 MtkServerSession 打交道。它把子进程的原始输出解析成结构化信号
-（用 session.Session 解析）：
+界面只和 MtkServerSession 打交道。它把子进程的原始输出解析成结构化信号：
     line      原始输出流（含 ANSI，界面层负责清洗显示）
     progress  解析出的百分比
+    device / partition / storage / boot_sizes  解析器派发的结构化事件
     done      (returncode, 完整输出, 是否超时)
 
-MtkServerSession（常驻 server）
-    起一个 `mtk.py server` 子进程，只做一次 connect + configure_da，之后每条
-    命令通过 stdin（`cid\\t<args>`）复用同一 DA 会话。避免逐分区/逐步骤反复
-    握手（握手慢且易卡死）。用 submit(args, timeout) 排队命令，子进程用
-    @@MTKFLASH_*(...)@@ marker 包裹每条命令的输出边界，END 时发出 done。
+MtkServerSession 起一个 `mtk.py server` 子进程，只做一次 connect + configure_da，
+之后每条命令通过 stdin 复用同一 DA 会话，避免逐分区/逐步骤反复握手。
+
+协议（GUI ↔ 引擎，均为 UTF-8 行）：
+    命令   stdin 每行一个 JSON 对象：{"id": <int>, "args": [<str>, ...]}
+    控制   stdout 里以 @@MTKFLASH@@ 开头的 JSON 行，其余文本一律视为日志：
+        {"type": "ready"}                                      会话就绪
+        {"type": "fatal", "message": "..."}                    启动失败
+        {"type": "storage", "flashtype": "ufs", "page_size": 4096,
+         "boot1": ..., "boot2": ...}                           DA 探测结果
+        {"type": "begin", "id": <int>}                         命令开始
+        {"type": "error", "message": "..."}                    命令内异常
+        {"type": "end", "id": <int>, "rc": <int>}              命令结束
 """
+import codecs
+import json
 import os
 import queue
-import re
-import shlex
 import signal
 import subprocess
 import sys
@@ -30,6 +38,8 @@ from .util import PCT_RE
 
 MAX_COMMAND_TEXT = 64 * 1024   # 单条命令回传给 GUI 的文本上限
 
+_PROTO = "@@MTKFLASH@@"
+
 
 def build_command(args):
     """源码运行：python <root>/mtk.py <args>；冻结：exe --mtk <args>。"""
@@ -38,20 +48,20 @@ def build_command(args):
     return [sys.executable, config.MTK_PY] + list(args)
 
 
-# marker 正则：@@MTKFLASH_(READY|FATAL|BEGIN|END)(payload)@@
-# ERROR 不在 alternation 里——它作为普通文本转发到日志，rc 由随后的 END 携带。
-RE_MTKFLASH = re.compile(r"@@MTKFLASH_(READY|FATAL|BEGIN|END|STORAGE)([^@]*)@@")
+def _partial_prefix_len(text, prefix):
+    """text 末尾恰好是 prefix 前缀的最大长度（跨 chunk 的 marker 需要保留）。"""
+    limit = min(len(text), len(prefix) - 1)
+    for n in range(limit, 0, -1):
+        if prefix.startswith(text[-n:]):
+            return n
+    return 0
 
 
 class MtkServerSession(QThread):
     """常驻 mtkclient server 会话（一次握手，多命令复用同一 DA）。
 
-    首次启动 `mtk.py server` 子进程：只做一次 connect + configure_da，
-    之后每条命令通过 stdin 写入（`cid\\t<args>`），复用同一 DA 会话，
-    避免每个分区/每步都重新握手（握手慢且易卡死）。
-
-    对外接口：line / progress / done(rc, text, timed_out)。
-    用 submit(args, timeout) 排队命令；done 在该命令 END 时发出。
+    对外接口：line / progress / device / partition / storage / boot_sizes / done。
+    用 submit(args, timeout) 排队命令；done 在该命令 end 时发出。
     """
 
     line = Signal(str)
@@ -72,6 +82,7 @@ class MtkServerSession(QThread):
         self._cmdq = queue.Queue()
         self._cid = 0
         self._buffer = ""
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._ready = False
         self._current = None
         self._start_deadline = None
@@ -108,9 +119,7 @@ class MtkServerSession(QThread):
     def _emit_text(self, text):
         if not text:
             return
-        # 落盘到日志文件。此前只 emit line 信号更新 GUI，日志文件只有 run() 写的
-        # "$ ... server" 一行，排查问题时没有任何命令输入输出可看。
-        # buffering=1 行缓冲，每行即刷。
+        # 落盘到日志文件（buffering=1 行缓冲，每行即刷）。
         if getattr(self, "_logf", None):
             try:
                 self._logf.write(text)
@@ -144,84 +153,97 @@ class MtkServerSession(QThread):
             self.partition.emit(ev)
         # step/progress 事件由上方 progress/line 处理，这里不重复派发
 
+    # ---------- 协议解析
     def _consume(self, chunk):
         self._buffer += chunk
-        # 保留可能是半个 marker 的尾部，避免破坏 @@MTKFLASH_...@@。
         while True:
-            m = RE_MTKFLASH.search(self._buffer)
-            if not m:
-                cut = self._buffer.rfind("@@MTKFLASH_")
-                if cut >= 0:
-                    # 可能是被拆开的 marker，先输出前面，后面继续等。
-                    self._emit_text(self._buffer[:cut])
-                    self._buffer = self._buffer[cut:]
-                else:
-                    self._emit_text(self._buffer)
-                    self._buffer = ""
-                break
-            self._emit_text(self._buffer[:m.start()])
-            kind = m.group(1)
-            payload = m.group(2).strip()
-            self._buffer = self._buffer[m.end():]
-            if kind == "READY":
-                self._ready = True
-                continue
-            if kind == "STORAGE":
-                # payload: "<flashtype> <pagesize_hex> [boot1_hex boot2_hex]"；
-                # 后两个是 DA 探测的 boot 区容量，旧 server 只发前两个也兼容。
-                # UFS 扇区=block_size（4096/512），EMMC 固定 512，其它按 512。
-                parts = payload.split()
-                ft = parts[0].lower() if parts else ""
-                try:
-                    ps = int(parts[1], 16) if len(parts) > 1 else 0
-                    b1 = int(parts[2], 16) if len(parts) > 2 else 0
-                    b2 = int(parts[3], 16) if len(parts) > 3 else 0
-                except Exception:
-                    ps = b1 = b2 = 0
-                if ft == "ufs":
-                    sector = ps if ps in (512, 4096) else 4096
-                else:
-                    sector = 512
-                if ft:
-                    self.storage.emit(ft, sector)
-                if b1 or b2:
-                    self.boot_sizes.emit(b1, b2)
-                continue
-            if kind == "FATAL":
-                self._emit_text("\n[SERVER] " + payload + "\n")
-                if self._current is not None:
-                    self._flush_current(-1, False)
-                else:
-                    self.done.emit(-1, payload, False)
-                continue
-            if kind == "BEGIN":
-                deadline = self._current.get("deadline") if self._current else None
-                self._current = {"id": payload, "text": [], "size": 0,
-                                 "deadline": deadline}
-                continue
-            if kind == "END":
-                parts = payload.split()
-                end_id = parts[0] if parts else ""
-                try:
-                    rc = int(parts[1]) if len(parts) > 1 else -1
-                except ValueError:
-                    rc = -1
-                if self._current and str(self._current["id"]) == end_id:
-                    text = "".join(self._current["text"])
-                    self._current = None
-                    self.done.emit(rc, text, False)
-                elif self._current is not None:
-                    # cid 对不上：协议错位（marker 被日志污染、BEGIN/END 交错）。
-                    # 不能静默丢弃——否则这条命令永远等不到 done，主窗口的 busy
-                    # 一直挂着，界面停在"操作中"直到 COMMAND_TIMEOUT_S（4 小时）。
-                    # 按失败收尾，把两个 cid 写进日志便于排查。
-                    self._emit_text(
-                        "\n[SERVER] 协议错位：END cid=%r 与在途命令 cid=%r 不符\n"
-                        % (end_id, self._current["id"]))
-                    self._flush_current(-1, False)
-                # _current 为 None 时是无在途命令的 END（重复 marker，或 FATAL
-                # 已经 flush 过）：忽略，否则会多发一个 done。
-                continue
+            start = self._buffer.find(_PROTO)
+            if start < 0:
+                keep = _partial_prefix_len(self._buffer, _PROTO)
+                cut = len(self._buffer) - keep
+                self._emit_text(self._buffer[:cut])
+                self._buffer = self._buffer[cut:]
+                return
+            end = self._buffer.find("\n", start + len(_PROTO))
+            if end < 0:
+                # 控制行还没收完（跨 chunk）：先把前面的日志吐出去，剩下的留着。
+                self._emit_text(self._buffer[:start])
+                self._buffer = self._buffer[start:]
+                return
+            self._emit_text(self._buffer[:start])
+            body = self._buffer[start + len(_PROTO):end]
+            self._buffer = self._buffer[end + 1:]
+            self._handle_control(body)
+
+    def _handle_control(self, body):
+        try:
+            message = json.loads(body)
+        except Exception:
+            message = None
+        if not isinstance(message, dict):
+            # 不是合法控制消息（日志里恰好出现 marker）：按原文吐回日志。
+            self._emit_text(_PROTO + body + "\n")
+            return
+        kind = message.get("type")
+        if kind == "ready":
+            self._ready = True
+        elif kind == "fatal":
+            text = str(message.get("message", ""))
+            self._emit_text("\n[SERVER] " + text + "\n")
+            if self._current is not None:
+                self._flush_current(-1, False)
+            else:
+                self.done.emit(-1, text, False)
+        elif kind == "storage":
+            self._on_storage(message)
+        elif kind == "begin":
+            deadline = self._current["deadline"] if self._current else None
+            self._current = {"id": message.get("id"), "text": [],
+                             "size": 0, "deadline": deadline}
+        elif kind == "error":
+            self._emit_text(str(message.get("message", "")) + "\n")
+        elif kind == "end":
+            self._on_end(message)
+
+    def _on_storage(self, message):
+        flashtype = str(message.get("flashtype") or "").lower()
+        try:
+            page_size = int(message.get("page_size") or 0)
+            boot1 = int(message.get("boot1") or 0)
+            boot2 = int(message.get("boot2") or 0)
+        except (TypeError, ValueError):
+            page_size = boot1 = boot2 = 0
+        # UFS 扇区=block_size（4096/512），EMMC 固定 512，其它按 512。
+        if flashtype == "ufs":
+            sector = page_size if page_size in (512, 4096) else 4096
+        else:
+            sector = 512
+        if flashtype:
+            self.storage.emit(flashtype, sector)
+        if boot1 or boot2:
+            self.boot_sizes.emit(boot1, boot2)
+
+    def _on_end(self, message):
+        end_id = message.get("id")
+        try:
+            rc = int(message.get("rc"))
+        except (TypeError, ValueError):
+            rc = -1
+        current = self._current
+        if current is None:
+            # 无在途命令的 END（重复消息 / fatal 已 flush 过）：忽略，
+            # 否则会多发一个 done。
+            return
+        if str(current["id"]) == str(end_id):
+            self._current = None
+            self.done.emit(rc, "".join(current["text"]), False)
+            return
+        # cid 对不上：协议错位。不能静默丢弃——否则这条命令永远等不到 done，
+        # 主窗口 busy 一直挂着。按失败收尾，并把两个 cid 写进日志便于排查。
+        self._emit_text(
+            "\n[SERVER] 协议错位：END cid=%r 与在途命令 cid=%r 不符\n"
+            % (end_id, current["id"]))
+        self._flush_current(-1, False)
 
     def _flush_current(self, rc, timed_out):
         cur = self._current
@@ -240,10 +262,10 @@ class MtkServerSession(QThread):
     def _drain_queue(self):
         """给队列里没被消费的命令补一个失败收尾。
 
-        命令只在被取出来写入 stdin 之后才会有 _current，也才会在 END 时发 done。
-        若进程恰在 submit() 之后、循环取队列之前退出（reader 读到 EOF 直接 break），
-        这些命令永远等不到 done，主窗口的 busy 会一直挂着、界面停在"操作中"。
-        中止路径由 abort() 自己复位 busy，这里多发的 done 在 _aborting 时会被忽略。
+        命令只在被取出来写入 stdin 之后才会有 _current，也才会在 end 时发 done。
+        若进程恰在 submit() 之后、循环取队列之前退出，这些命令永远等不到 done，
+        主窗口的 busy 会一直挂着。中止路径由 abort() 自己复位 busy，这里多发的
+        done 在 _aborting 时会被忽略。
         """
         while True:
             try:
@@ -277,7 +299,7 @@ class MtkServerSession(QThread):
             self.done.emit(-1, "启动常驻会话失败: %s" % e, False)
             return
 
-        q = queue.Queue()
+        out_q = queue.Queue()
 
         def reader():
             try:
@@ -285,16 +307,16 @@ class MtkServerSession(QThread):
                     b = self.proc.stdout.read(4096)
                     if not b:
                         break
-                    q.put(b)
+                    out_q.put(b)
             except Exception:
                 pass
-            q.put(None)
+            out_q.put(None)
 
         threading.Thread(target=reader, daemon=True).start()
 
         while not self._stop:
             try:
-                b = q.get(timeout=0.05)
+                b = out_q.get(timeout=0.05)
             except queue.Empty:
                 b = b""
             if b is None:
@@ -302,7 +324,7 @@ class MtkServerSession(QThread):
                 break
             if b:
                 try:
-                    self._consume(b.decode("utf-8", "replace"))
+                    self._consume(self._decoder.decode(b))
                 except Exception as e:
                     # 协议解析失败不能让线程静默死掉，否则 UI 永远等不到 done。
                     self._emit_text("\n[SERVER] 协议解析失败: %s\n" % e)
@@ -319,12 +341,11 @@ class MtkServerSession(QThread):
             # READY 且空闲：取下一条命令写入 stdin
             if self._ready and self._current is None and not self._cmdq.empty():
                 cid, args, timeout = self._cmdq.get()
-                # shlex.join 只接受 str；args 由 GUI 组装，这里按契约兜底转换。
-                line = "%s\t%s\n" % (cid, shlex.join([str(a) for a in args]))
+                line = json.dumps({"id": cid, "args": [str(a) for a in args]})
                 try:
-                    self.proc.stdin.write(line.encode("utf-8"))
+                    self.proc.stdin.write((line + "\n").encode("utf-8"))
                     self.proc.stdin.flush()
-                    self._current = {"id": str(cid), "text": [], "size": 0,
+                    self._current = {"id": cid, "text": [], "size": 0,
                                      "deadline": time.time() + timeout}
                 except Exception as e:
                     self.done.emit(-1, "常驻会话写入失败: %s" % e, False)
@@ -339,8 +360,7 @@ class MtkServerSession(QThread):
                     break
 
         # 收尾前把残留缓冲吐出去：进程退出/被强杀时最后一段输出往往没有
-        # marker（如 @@MTKFLASH_ERROR@@ 不在 RE_MTKFLASH 里，会一直留在
-        # _buffer 中），不 flush 就会丢掉最关键的失败原因。
+        # 控制行收尾，不 flush 就会丢掉最关键的失败原因。
         self._flush_buffer()
         # 再给没被执行的命令补收尾，否则主窗口的 busy 永远不复位。
         self._drain_queue()

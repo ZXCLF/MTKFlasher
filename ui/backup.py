@@ -365,7 +365,7 @@ PRELOADER_REGION_SIZE = 0x400000
 def preloader_region_size(meta, boot):
     """返回 DA 探测到的 boot1/boot2 实际容量；未知返回 0。
 
-    meta 里的键由 server 的 @@MTKFLASH_STORAGE@@ 上报：
+    meta 里的键由 server 的 storage 控制消息上报：
     server 已按 EMMC/UFS、XML/legacy DA 折算成 boot1_size / boot2_size。
     """
     key = {"boot1": "boot1_size", "boot2": "boot2_size"}.get(str(boot or ""))
