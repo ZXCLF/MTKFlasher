@@ -9,7 +9,7 @@
 
 > [!NOTE]
 > **致谢**
-> 本项目早期版本在设计上参考过 **[kazaf080726/MTK9400-Pro](https://github.com/kazaf080726/MTK9400-Pro)**（v1.0.0）的思路，例如 mtkclient 日志解析、sparse 镜像展开、备份清单与恢复校验的组织方式。相关实现现已全部独立重写，本仓库不再包含源自该项目的实现代码（仅保留接口、常量与错误文案等功能约定）。感谢原作者的分享。
+> 本项目早期版本在设计上参考过 **[kazaf080726/MTK9400-Pro](https://github.com/kazaf080726/MTK9400-Pro)**（v1.0.0）的思路，例如 mtkclient 日志解析、sparse 镜像展开、备份清单与恢复校验的组织方式。自 0.9.0 起，相关实现已全部独立重写，本仓库不再包含源自该项目的实现代码（仅保留接口、常量与错误文案等功能约定）。感谢原作者的分享。
 
 <div align="center">
   <a href="#安装"><img alt="License: GPL v3" src="https://img.shields.io/badge/License-GPLv3-blue.svg"></a>
@@ -272,6 +272,6 @@ main.py                 # 入口：GUI 启动 / --selftest 自检 / Windows 自�
 
 [GPL-3.0](LICENSE) © 基于 [bkerler/mtkclient](https://github.com/bkerler/mtkclient)
 
-部分设计思路参考了 [kazaf080726/MTK9400-Pro](https://github.com/kazaf080726/MTK9400-Pro)（v1.0.0），实现已独立重写，详见文首「致谢」。
+部分设计思路参考了 [kazaf080726/MTK9400-Pro](https://github.com/kazaf080726/MTK9400-Pro)（v1.0.0），实现已独立重写（自 0.9.0 起不再包含源自该项目的实现代码），详见文首「致谢」。
 
 第三方组件：Qt / PySide6（LGPLv3）、QFluentWidgets、payload-dumper、AOSP lp 工具等，详见各组件许可。
