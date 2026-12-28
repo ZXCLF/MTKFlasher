@@ -18,6 +18,7 @@ from mtkclient.config.mtk_config import MtkConfig
 from mtkclient.config.brom_config import DAmodes
 from mtkclient.Library.error import ErrorHandler
 from mtkclient.Library.DA.mtk_da_handler import DaHandler
+from mtkclient.Library.da_server import DaServerProtocol
 from mtkclient.Library.Partitions.gpt import GptSettings
 
 metamodes = "[FASTBOOT, FACTFACT, METAMETA, FACTORYM, ADVEMETA, AT+NBOOT]"
@@ -475,90 +476,74 @@ class Main(metaclass=LogBase):
             else:
                 self.close()
         elif cmd == "server":
-            # 常驻会话：一次 connect + configure_da，然后通过 stdin 接收命令。
+            # 常驻会话：一次 connect + configure_da，然后通过 stdin 接收 JSON 命令，
+            # 每条命令的开始/结束/结果用 @@MTKFLASH@@ 开头的 JSON 行回报。
             # 这是 GUI 多操作免重连的内部协议，不面向普通命令行用户。
+            protocol = DaServerProtocol()
+
             da_handler = DaHandler(mtk, loglevel)
             try:
                 mtk = da_handler.connect(mtk, directory)
                 if mtk is None:
-                    print("@@MTKFLASH_FATAL@@ connect failed", flush=True)
+                    protocol.send("fatal", message="connect failed")
                     self.close()
                     return
                 mtk = da_handler.configure_da(mtk)
             except Exception as e:
-                print("@@MTKFLASH_FATAL@@ %s" % e, flush=True)
+                protocol.send("fatal", message=str(e))
                 self.close()
                 return
             if mtk is None:
-                print("@@MTKFLASH_FATAL@@ DA configuration failed", flush=True)
+                protocol.send("fatal", message="DA configuration failed")
                 self.close()
                 return
-            # 上报存储类型 + 扇区大小，供 GUI 自动回填。server 模式下 mtkclient
-            # 不打印 "UFS Blocksize"/"EMMC ... Size"（reinit 默认 display=False），
-            # GUI 原先靠解析这些日志行检测存储类型会失效；这里直接从 DA 配置读
-            # 已判定的 flashtype/pagesize，用结构化 marker 传给 GUI。
+            # 上报存储类型 + 扇区大小 + boot 区容量。server 模式下 mtkclient 不打印
+            # "UFS Blocksize"/"EMMC ... Size"（reinit 默认 display=False），GUI 靠
+            # 这条结构化消息回填扇区大小与裸写上限。
             try:
-                _st = mtk.daloader.daconfig.storage
-                _ft = getattr(_st, "flashtype", None) or ""
-                _ps = (getattr(mtk.daloader.daconfig, "pagesize", None)
-                       or getattr(mtk.config, "pagesize", None) or 0)
-                # boot1/boot2 硬件区实际容量：preloader 裸写前必须按这个上限
-                # 校验，不能再用固定 4MB。XML DA 的 UFS boot1/boot2 是
-                # LUA0/LUA1（lu0/lu1），legacy DA 是 LU1/LU2。
-                _xml = getattr(mtk.config.chipconfig, "damode", None) == DAmodes.XML
-                _b1 = _b2 = 0
-                if _ft == "emmc":
-                    _emmc = getattr(_st, "emmc", None)
-                    _b1 = getattr(_emmc, "boot1_size", 0) or 0
-                    _b2 = getattr(_emmc, "boot2_size", 0) or 0
-                elif _ft == "ufs":
-                    _ufs = getattr(_st, "ufs", None)
-                    if _xml:
-                        _b1 = getattr(_ufs, "lu0_size", 0) or 0
-                        _b2 = getattr(_ufs, "lu1_size", 0) or 0
+                storage = mtk.daloader.daconfig.storage
+                flashtype = getattr(storage, "flashtype", None) or ""
+                page_size = (getattr(mtk.daloader.daconfig, "pagesize", None)
+                             or getattr(mtk.config, "pagesize", None) or 0)
+                # boot1/boot2 硬件区实际容量（preloader 裸写上限）。XML DA 的 UFS
+                # boot1/boot2 是 LUA0/LUA1（lu0/lu1），legacy DA 是 LU1/LU2。
+                xml_da = getattr(mtk.config.chipconfig, "damode", None) == DAmodes.XML
+                boot1 = boot2 = 0
+                if flashtype == "emmc":
+                    emmc = getattr(storage, "emmc", None)
+                    boot1 = getattr(emmc, "boot1_size", 0) or 0
+                    boot2 = getattr(emmc, "boot2_size", 0) or 0
+                elif flashtype == "ufs":
+                    ufs = getattr(storage, "ufs", None)
+                    if xml_da:
+                        boot1 = getattr(ufs, "lu0_size", 0) or 0
+                        boot2 = getattr(ufs, "lu1_size", 0) or 0
                     else:
-                        _b1 = getattr(_ufs, "lu1_size", 0) or 0
-                        _b2 = getattr(_ufs, "lu2_size", 0) or 0
-                print("@@MTKFLASH_STORAGE %s %s %s %s@@"
-                      % (_ft, hex(int(_ps)) if _ps else "0x0",
-                         hex(int(_b1)), hex(int(_b2))), flush=True)
+                        boot1 = getattr(ufs, "lu1_size", 0) or 0
+                        boot2 = getattr(ufs, "lu2_size", 0) or 0
+                protocol.send("storage", flashtype=flashtype,
+                              page_size=int(page_size or 0),
+                              boot1=int(boot1), boot2=int(boot2))
             except Exception:
                 pass
-            print("@@MTKFLASH_READY@@", flush=True)
-            for raw in sys.stdin:
-                line = raw.strip()
-                if not line:
-                    continue
-                if line == "quit":
-                    break
-                cid, sep, cmdline = line.partition("\t")
-                if not sep:
-                    continue
-                print("@@MTKFLASH_BEGIN %s@@" % cid, flush=True)
-                rc = 0
-                try:
-                    argv = shlex.split(cmdline)
-                    if not argv:
-                        rc = 2
-                    else:
-                        self.args = parser.parse_args(argv)
-                        # server 每条命令独立 parse_args 出新 Namespace，而
-                        # create_base_parser() 把 base 参数 default 设成 SUPPRESS，
-                        # 未传的 flag（如 --parttype）不会写入属性。这里补齐默认值，
-                        # 避免 da_read 等访问 args.parttype 时报
-                        # 'Namespace' object has no attribute 'parttype'。
-                        for dest, val in getattr(parser, "_base_defaults", {}).items():
-                            if not hasattr(self.args, dest):
-                                setattr(self.args, dest, val)
-                        ArgHandler(self.args, config)
-                        da_handler.handle_da_cmds(mtk, self.args.cmd, self.args)
-                        sys.stdout.flush()
-                except SystemExit as e:
-                    rc = int(e.code or 0)
-                except Exception as e:
-                    print("@@MTKFLASH_ERROR@@ %s" % e, flush=True)
-                    rc = 1
-                print("@@MTKFLASH_END %s %d@@" % (cid, rc), flush=True)
+            protocol.send("ready")
+
+            def _run_one(argv):
+                if not argv:
+                    return 2
+                self.args = parser.parse_args(argv)
+                # 每条命令 parse_args 出新的 Namespace，而 base 参数默认是
+                # SUPPRESS，未传的 flag（如 --parttype）不会写进属性；这里
+                # 补齐默认值，避免 da_read 等访问缺失属性时报 AttributeError。
+                for dest, value in getattr(parser, "_base_defaults", {}).items():
+                    if not hasattr(self.args, dest):
+                        setattr(self.args, dest, value)
+                ArgHandler(self.args, config)
+                da_handler.handle_da_cmds(mtk, self.args.cmd, self.args)
+                sys.stdout.flush()
+                return 0
+
+            protocol.serve(_run_one)
             try:
                 mtk.close()
             except Exception:
