@@ -1,16 +1,13 @@
 # -*- coding: utf-8 -*-
-"""应用状态机（简化版：只有 空闲 / 操作中）。
+"""界面状态机：只有「空闲 / 操作中」两个状态。
 
-为什么不再有"已连接"状态：
-    preloader 握手窗口极短（约 0.3s），握手能否成功、成功后连接如何复用，
-    全是 mtkclient 内部的职责——它自己会在窗口内完成握手并按需复用连接，
-    GUI 层既无法可靠观测，也不需要关心。任何在界面层维护的"已连接"持久
-    状态都无法反映真实设备在线情况（设备重启/重新插拔后仍显示"已连接"，
-    纯属误导），且这类检测注定修不好。
-    因此这里只保留两个状态：
-        IDLE    空闲（可以发起操作）
-        WORKING 操作中（子进程在跑，需禁用操作按钮 + 允许中止）
-    GUI 只负责"发起一条命令 / 显示其输出"，握手与连接复用交给 mtkclient。
+preloader 的握手窗口只有约 0.3 秒，连接能否建立、之后怎么复用，都由
+mtkclient 内部处理，GUI 层既观测不到也不需要知道。因此在界面层维护
+「已连接」之类的持久状态没有意义——设备重启或重新插拔后它就不再反映
+真实情况。这里只回答一个问题：当前能不能发起操作。
+
+    IDLE     空闲，可以发起操作
+    WORKING  操作中，需要禁用操作按钮并允许中止
 """
 from enum import Enum
 
@@ -21,26 +18,23 @@ class AppState(Enum):
 
     @property
     def label(self):
-        return {
-            AppState.IDLE: "空闲",
-            AppState.WORKING: "操作中",
-        }[self]
+        return "空闲" if self is AppState.IDLE else "操作中"
 
 
-# 每个状态下允许点击的按钮 key
+# 每个状态下允许点击的按钮 key。
 STATE_RULES = {
-    AppState.IDLE: {"connect", "refresh", "gpt", "read", "write",
-                    "erase", "reset", "settings"},
-    AppState.WORKING: {"abort"},
+    AppState.IDLE: frozenset({"connect", "refresh", "gpt", "read", "write",
+                              "erase", "reset", "settings"}),
+    AppState.WORKING: frozenset({"abort"}),
 }
 
 
 class StateMachine(object):
-    """极简观察者：状态变化时通知界面刷新。"""
+    """持有当前状态；状态变化时回调订阅者，由界面刷新按钮可用性。"""
 
     def __init__(self):
         self._state = AppState.IDLE
-        self._listeners = []
+        self._subscribers = []
 
     @property
     def state(self):
@@ -51,22 +45,23 @@ class StateMachine(object):
         if value is self._state:
             return
         self._state = value
-        self._notify()
+        self._emit()
 
-    def subscribe(self, fn):
-        self._listeners.append(fn)
-        fn(self._state)
+    def subscribe(self, callback):
+        """登记回调并立即用当前状态调用一次，便于界面初始化。"""
+        self._subscribers.append(callback)
+        callback(self._state)
 
-    def _notify(self):
-        for fn in list(self._listeners):
+    def _emit(self):
+        for callback in list(self._subscribers):
             try:
-                fn(self._state)
+                callback(self._state)
             except Exception:
                 pass
 
     def allowed(self, keys):
-        """返回在当前状态下可用的 key 子集。"""
+        """返回 keys 中在当前状态下可用的子集。"""
         rule = STATE_RULES.get(self._state)
         if rule is None:
             return set(keys)
-        return {k for k in keys if k in rule}
+        return set(keys) & rule
