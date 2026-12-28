@@ -78,3 +78,56 @@ def test_flash_super_refuses_when_super_capacity_unknown(win, monkeypatch,
     page._flash_super()
     assert submitted == [], "容量未知时不该提交写入"
     assert errs and "未读到 super 分区容量" in str(errs[0][1])
+
+
+# ---------------- SuperPackerWorker 子进程 ----------------
+
+def _worker(monkeypatch, tmp_path, script, timeout=30):
+    import sys
+    path = tmp_path / "packer.py"
+    path.write_text(script, encoding="utf-8")
+    monkeypatch.setattr(super_page, "SUPER_PACKER_PY", str(path))
+    monkeypatch.setattr(super_page.config, "PYTHON_EXE", sys.executable)
+    w = super_page.SuperPackerWorker([], cwd=str(tmp_path), timeout=timeout)
+    lines, dones = [], []
+    w.line.connect(lines.append)
+    w.done.connect(lambda rc, text, timed_out: dones.append((rc, text, timed_out)))
+    return w, lines, dones
+
+
+def test_super_packer_worker_streams_output(qapp, monkeypatch, tmp_path):
+    w, lines, dones = _worker(
+        monkeypatch, tmp_path,
+        "print('hello')\nprint('\\x1b[31mred\\x1b[0m')\n")
+    w.run()
+    qapp.processEvents()
+
+    assert dones and dones[0][0] == 0 and dones[0][2] is False
+    assert "hello" in dones[0][1]
+    assert any("hello" in line for line in lines)
+    assert any("red" in line and "\x1b" not in line for line in lines)
+
+
+def test_super_packer_worker_timeout_kills_and_reports(qapp, monkeypatch, tmp_path):
+    w, lines, dones = _worker(
+        monkeypatch, tmp_path,
+        "import time\nprint('start', flush=True)\ntime.sleep(30)\n",
+        timeout=1)
+    w.run()
+    qapp.processEvents()
+
+    assert dones and dones[0][0] == -1 and dones[0][2] is True
+    assert any("超时" in line for line in lines)
+
+
+def test_super_packer_worker_stop_kills_process(qapp, monkeypatch, tmp_path):
+    w, lines, dones = _worker(
+        monkeypatch, tmp_path,
+        "import time\nprint('start', flush=True)\ntime.sleep(30)\n",
+        timeout=30)
+    w.stop()
+    w.run()
+    qapp.processEvents()
+
+    assert dones and dones[0][0] != 0 and dones[0][2] is False
+    assert any("已中止" in line for line in lines)

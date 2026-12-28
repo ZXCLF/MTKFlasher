@@ -14,9 +14,9 @@
 
 合成完成后可选「刷写 super 到设备」，走主窗口的 run_command（w super <img>，二次确认）。
 """
+import codecs
 import json
 import os
-import queue
 import shutil
 import signal
 import subprocess
@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
@@ -54,8 +55,8 @@ MAX_OUTPUT_TEXT = 64 * 1024
 class SuperPackerWorker(QThread):
     """运行 oplus_super_packer.py 的本地子进程（不碰设备、不走 mtk server）。
 
-    复用 MtkServerSession 的 Popen + reader 线程 + line/done 信号模式，但去掉
-    mtk session 解析——super 合成的输出是纯文本进度，直接进日志区即可。
+    子进程输出按块读入、增量 UTF-8 解码后转成 line 信号；done 带上退出码、
+    尾部输出（最多 MAX_OUTPUT_TEXT 字符）和是否超时。
     """
 
     line = Signal(str)
@@ -66,93 +67,94 @@ class SuperPackerWorker(QThread):
         self.args = list(args)
         self.cwd = cwd
         self.timeout = timeout
-        self._stop = False
+        self._abort = False
         self.proc = None
 
     def stop(self):
-        """请求中止（下一次读到输出时退出循环并杀进程树）。"""
-        self._stop = True
+        """请求中止：主循环下一轮检测到标志后杀进程树。"""
+        self._abort = True
+
+    def _command(self):
+        """工具路径 + 参数；冻结环境没有随包 python 时用本 exe 的 --super 入口。"""
+        cmd = [config.PYTHON_EXE, SUPER_PACKER_PY] + self.args
+        if getattr(sys, "frozen", False) and not os.path.isfile(config.PYTHON_EXE):
+            cmd = [sys.executable, "--super"] + self.args
+        return cmd
 
     def _kill_tree(self):
-        if self.proc is None:
+        proc = self.proc
+        if proc is None:
             return
         try:
             if sys.platform == "win32":
-                subprocess.call(["taskkill", "/PID", str(self.proc.pid),
-                                 "/T", "/F"], stdout=subprocess.DEVNULL,
+                subprocess.call(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
             else:
                 try:
-                    os.killpg(os.getpgid(self.proc.pid), signal.SIGKILL)
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
                 except Exception:
-                    self.proc.terminate()
+                    proc.terminate()
         except Exception:
             pass
 
     def run(self):
-        env = os.environ.copy()
+        env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
-        # 工具在自己的目录里找 partition_tools_linux（按 __file__ 解析 binpath），
-        # 但 .temp 临时目录建在 cwd，故 cwd 用固件包目录（可写）。
         try:
-            cmd = [config.PYTHON_EXE, SUPER_PACKER_PY] + self.args
-            # onedir 里可能没有随包附带的 python.exe；此时让本 exe 以
-            # `--super` 重新进入 main.py，用 runpy 执行同一脚本，避免硬依赖。
-            if getattr(sys, "frozen", False) and not os.path.isfile(config.PYTHON_EXE):
-                cmd = [sys.executable, "--super"] + self.args
             self.proc = subprocess.Popen(
-                cmd,
+                self._command(),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
                 cwd=self.cwd, env=env,
                 start_new_session=(os.name != "nt"),
                 creationflags=config.CREATE_NO_WINDOW,
                 startupinfo=config.STARTUPINFO,
             )
-        except Exception as e:
-            self.done.emit(-1, "启动失败: %s" % e, False)
+        except Exception as exc:
+            self.done.emit(-1, "启动失败: %s" % exc, False)
             return
 
-        q = queue.Queue()
+        tail = deque()
+        tail_size = 0
+        eof = threading.Event()
 
-        def reader():
+        def pump():
+            nonlocal tail_size
+            decoder = codecs.getincrementaldecoder("utf-8")("replace")
             try:
                 while True:
-                    b = self.proc.stdout.read(4096)
-                    if not b:
+                    raw = self.proc.stdout.read(4096)
+                    if not raw:
                         break
-                    q.put(b)
+                    text = decoder.decode(raw)
+                    if not text:
+                        continue
+                    tail.append(text)
+                    tail_size += len(text)
+                    while tail_size > MAX_OUTPUT_TEXT and len(tail) > 1:
+                        tail_size -= len(tail.popleft())
+                    self.line.emit(ANSI_RE.sub("", text))
             except Exception:
                 pass
-            q.put(None)
+            finally:
+                eof.set()
 
-        threading.Thread(target=reader, daemon=True).start()
-        chunks = []
-        chunks_size = 0
-        deadline = time.time() + self.timeout
+        threading.Thread(target=pump, daemon=True).start()
+
+        deadline = time.monotonic() + self.timeout
         timed_out = False
-        while True:
-            try:
-                b = q.get(timeout=0.1)
-            except queue.Empty:
-                b = b""
-            if b is None:
+        while not eof.wait(0.1):
+            if self._abort:
                 break
-            if b:
-                s = b.decode("utf-8", "replace")
-                chunks.append(s)
-                chunks_size += len(s)
-                while chunks_size > MAX_OUTPUT_TEXT and len(chunks) > 1:
-                    chunks_size -= len(chunks.pop(0))
-                self.line.emit(ANSI_RE.sub("", s))
-            if self._stop:
-                break
-            if time.time() > deadline:
+            if time.monotonic() > deadline:
                 timed_out = True
                 break
-        if timed_out or self._stop:
+        if self._abort or timed_out:
             self._kill_tree()
+        # 等读取线程把管道里剩余的输出读完，done 才是完整输出。
+        eof.wait(5)
         try:
             self.proc.wait(timeout=5)
         except Exception:
@@ -160,11 +162,11 @@ class SuperPackerWorker(QThread):
         rc = self.proc.returncode if self.proc.returncode is not None else -1
         if timed_out:
             rc = -1
-        if self._stop:
+        if self._abort:
             self.line.emit("\n[已中止]\n")
         elif timed_out:
             self.line.emit("\n[超时]\n")
-        self.done.emit(rc, "".join(chunks), timed_out)
+        self.done.emit(rc, "".join(tail), timed_out)
 
 
 class SuperPage(QWidget):
