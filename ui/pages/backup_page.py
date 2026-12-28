@@ -209,6 +209,7 @@ class BackupPage(QWidget):
         # 刷新会重建表格；按分区名记住旧勾选，避免每条命令收尾后用户的选择
         # 被重置成默认推荐集。新出现的分区才用 is_recommended 默认值。
         keep = {}
+        had_rows = bool(self._rows)
         if self._rows:
             for r, old in enumerate(self._rows):
                 item = self.table.item(r, 0)
@@ -237,6 +238,15 @@ class BackupPage(QWidget):
             self._rows.append({"name": name, "size": size, "group": group,
                                "start_lba": start_lba})
         self._populating = False
+        if not had_rows or not self._rows:
+            # 首次填充（或列表被清空）：分类快选复选框与默认推荐集对齐——表里有
+            # 该分类的分区就勾上，否则界面显示"三个都没选"而表格其实已按推荐集
+            # 勾好；刷新时若已有行则保留用户当前的选择。
+            names = [row["name"] for row in self._rows]
+            for key, box in self._cat_boxes.items():
+                box.blockSignals(True)
+                box.setChecked(any(backup.in_category(n, key) for n in names))
+                box.blockSignals(False)
         self._update_count()
 
     def _update_count(self):
@@ -268,7 +278,15 @@ class BackupPage(QWidget):
             self.table.item(r, 0).setCheckState(
                 Qt.Checked if on else Qt.Unchecked)
         self._populating = False
+        self._set_category_boxes(on)
         self._update_count()
+
+    def _set_category_boxes(self, on):
+        """分类快选复选框跟随整体选择（程序设置，不触发 _on_category）。"""
+        for box in self._cat_boxes.values():
+            box.blockSignals(True)
+            box.setChecked(on)
+            box.blockSignals(False)
 
     def _select_critical(self):
         """选基带+引导链+一机一码（推荐集）：三个语义分类并集 + 结构分区。"""
@@ -278,6 +296,7 @@ class BackupPage(QWidget):
             self.table.item(r, 0).setCheckState(
                 Qt.Checked if on else Qt.Unchecked)
         self._populating = False
+        self._set_category_boxes(True)
         self._update_count()
 
     def _on_category(self, key):

@@ -54,6 +54,68 @@ def test_backup_selection_survives_refresh(win):
     assert page.table.item(names.index("boot_a"), 0).checkState() == Qt.Unchecked
 
 
+class _SessFull:
+    """覆盖三个分类的分区表：nvram 同属基带与一机一码，nvcfg 仅属基带。"""
+    partition_meta = {
+        "nvram": {"offset": 0x0, "size": 0x1000, "type": "EFI"},
+        "nvcfg": {"offset": 0x1000, "size": 0x1000, "type": "EFI"},
+        "boot_a": {"offset": 0x2000, "size": 0x100000, "type": "EFI"},
+        "userdata": {"offset": 0x300000, "size": 0x2000000, "type": "EFI"},
+    }
+
+
+def _fresh_backup_page(win):
+    """清空备份页的分区表并加载覆盖三个分类的会话。"""
+    page = win.tab_backup
+    win.tab_part.load_session(_SessFull())
+    win.device_meta["sector_size"] = 512
+    page.table.setRowCount(0)
+    page._rows = []
+    return page
+
+
+def test_backup_category_boxes_follow_the_recommended_default(win):
+    """首次填充列表时，三个分类快选复选框必须与默认推荐集一致（勾选）。"""
+    page = _fresh_backup_page(win)
+    page.refresh()
+
+    assert page._cat_boxes["baseband"].isChecked()
+    assert page._cat_boxes["bootchain"].isChecked()
+    assert page._cat_boxes["onecode"].isChecked()
+    names = [r["name"] for r in page._rows]
+    assert page.table.item(names.index("nvram"), 0).checkState() == Qt.Checked
+    assert page.table.item(names.index("boot_a"), 0).checkState() == Qt.Checked
+    assert page.table.item(names.index("userdata"), 0).checkState() == Qt.Unchecked
+
+    win.tab_part.load_session(_Sess())
+
+
+def test_backup_category_box_state_survives_refresh_and_bulk_actions(win):
+    """取消某分类只取消仅属于该分类的分区；刷新保留选择，批量按钮同步复选框。"""
+    page = _fresh_backup_page(win)
+    page.refresh()
+    names = [r["name"] for r in page._rows]
+
+    page._cat_boxes["baseband"].setChecked(False)
+    assert page.table.item(names.index("nvcfg"), 0).checkState() == Qt.Unchecked
+    assert page.table.item(names.index("nvram"), 0).checkState() == Qt.Checked
+
+    page.refresh()                                   # 刷新保留用户的选择
+    assert not page._cat_boxes["baseband"].isChecked()
+
+    page._select_critical()                          # 推荐集按钮重新勾上三个分类
+    assert page._cat_boxes["baseband"].isChecked()
+    assert page._cat_boxes["bootchain"].isChecked()
+    assert page._cat_boxes["onecode"].isChecked()
+
+    page._set_all_checked(False)
+    assert not any(box.isChecked() for box in page._cat_boxes.values())
+    page._set_all_checked(True)
+    assert all(box.isChecked() for box in page._cat_boxes.values())
+
+    win.tab_part.load_session(_Sess())
+
+
 def test_gpt_disk_capacity_requires_input(win):
     page = win.tab_gpt
     page.in_disk.setText("")
