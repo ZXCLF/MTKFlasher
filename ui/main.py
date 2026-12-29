@@ -763,6 +763,12 @@ class MainWindow(FluentWindow):
             super_page._abort()
             self.append_log("[中止] 正在中止 super 合成…\n")
             return
+        payload_page = getattr(self, "tab_payload", None)
+        if (payload_page is not None
+                and getattr(payload_page, "_worker", None) is not None):
+            payload_page._abort()
+            self.append_log("[中止] 正在中止 payload 解包…\n")
+            return
         # 复位忙碌状态与 UI（server 被杀不会走正常 done 收尾）
         self.busy = False
         self.sm.state = AppState.IDLE

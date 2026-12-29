@@ -3,7 +3,7 @@
 
 实现方式（进程内库调用）：
     直接 import vendored payload_dumper 的 Dumper。进度经 progress_cb 回调驱动
-    本页的 ProgressBar，中止走 Dumper.cancel()
+    主窗口的全局进度条，中止走 Dumper.cancel()
     协作式取消。不依赖子进程、enlighten、httpx。
 
 输入：独立 payload.bin，或含 payload.bin 的 ZIP（OTA 包）——payload_dumper 自动识别。
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 from ..fluent import (
     PushButton, PrimaryPushButton, LineEdit, CheckBox, TableWidget,
-    ProgressBar, confirm, notify_warning, notify_error, notify_success,
+    confirm, notify_warning, notify_error, notify_success,
     Card, BodyLabel, HintCard, FlowLayout,
 )
 
@@ -106,7 +106,7 @@ class PayloadScanWorker(QThread):
 
 
 class PayloadPage(QWidget):
-    """payload 解包页：进程内调 payload_dumper 解出分区镜像（带真进度条）。"""
+    """payload 解包页：进程内调 payload_dumper 解出分区镜像（用主窗口进度条）。"""
 
     def __init__(self, main):
         super().__init__()
@@ -114,6 +114,7 @@ class PayloadPage(QWidget):
         self._worker = None
         self._scan_worker = None
         self._closing = False
+        self._local_task = False
         self._scan_source = ""
         self._scan_headers = {}
         self._payload_source = ""   # 当前 payload 源（本地路径或 URL）
@@ -209,9 +210,6 @@ class PayloadPage(QWidget):
         # ---- 进度 + 动作
         gout = Card("解包")
         g = gout.body
-        self.progress = ProgressBar()
-        self.progress.setValue(0)
-        g.addWidget(self.progress)
         btns = QHBoxLayout()
         btns.setSpacing(15)
         self.btn_extract = PrimaryPushButton("开始解包")
@@ -396,29 +394,45 @@ class PayloadPage(QWidget):
                        % (src_label, out_dir, len(names), workers, size_note)):
             return
 
+        if not self.main.begin_local_task("正在解包 payload…"):
+            notify_warning(self, "提示", "主窗口有任务在运行，请等待完成后再解包。")
+            return
+        self._local_task = True
         self.main.append_log("[payload] 解包 %s → %s（%d 分区）\n"
                              % (src_label, out_dir, len(names)))
         self._set_busy(True)
-        self.progress.setValue(0)
+        self.main.on_progress(0)
         self.lbl_status.setText("正在解包…（0%）")
-        self._worker = PayloadWorker(self._payload_source, out_dir, names, workers,
-                                     headers=self._headers)
-        self._worker.progress.connect(self._on_progress)
-        self._worker.done.connect(self._on_done)
-        self._worker.start()
+        try:
+            self._worker = PayloadWorker(self._payload_source, out_dir, names,
+                                         workers, headers=self._headers)
+            self._worker.progress.connect(self._on_progress)
+            self._worker.done.connect(self._on_done)
+            self._worker.start()
+        except Exception as exc:
+            self._worker = None
+            self._set_busy(False)
+            self._end_local_task("解包启动失败")
+            notify_error(self, "解包启动失败", str(exc))
 
     def _on_progress(self, done, total, name):
         pct = (done * 100 // total) if total else 0
-        self.progress.setValue(pct)
+        self.main.on_progress(pct)
+        self.main.lbl_op.setText("正在解包 %s…" % name)
         self.lbl_status.setText("正在解包 %s…（%d/%d ops，%d%%）" % (name, done, total, pct))
 
     def _on_done(self, rc, message, files):
         self._set_busy(False)
         self._worker = None
+        if rc == 0:
+            self.main.on_progress(100)
+            self._end_local_task("payload 解包完成")
+        else:
+            self.main.on_progress(0)
+            self._end_local_task("已中止" if message == "已中止" else "解包失败")
         if self._closing:
             return
         if rc == 0:
-            self.progress.setValue(100)
             self.lbl_status.setText("✓ %s\n输出目录：%s" % (message, self.in_out.text().strip()))
             notify_success(self, "解包完成", message)
             self.main.append_log("[payload] ✓ %s\n" % message)
@@ -430,10 +444,16 @@ class PayloadPage(QWidget):
             else:
                 self.main.append_log("[payload] 已中止\n")
 
+    def _end_local_task(self, label):
+        if self._local_task:
+            self._local_task = False
+            self.main.end_local_task(label)
+
     def _abort(self):
         if self._worker is not None:
             self._worker.cancel()
             self.lbl_status.setText("正在中止…")
+            self.main.lbl_op.setText("正在中止 payload 解包…")
 
     def is_busy(self):
         """是否有解包任务在跑（供主窗口关闭前判断）。"""
@@ -453,12 +473,15 @@ class PayloadPage(QWidget):
             self._scan_worker = None
         w = self._worker
         if w is None:
+            self._end_local_task("已中止")
             return True
         w.cancel()
         if not w.wait(8000):
             return False
         self._worker = None
         self._set_busy(False)
+        self.main.on_progress(0)
+        self._end_local_task("已中止")
         return True
 
     def _set_busy(self, busy):
