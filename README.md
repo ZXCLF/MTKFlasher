@@ -10,6 +10,8 @@
 > [!NOTE]
 > **致谢**
 > 本项目早期版本在设计上参考过 **[kazaf080726/MTK9400-Pro](https://github.com/kazaf080726/MTK9400-Pro)**（v1.0.0）的思路，例如 mtkclient 日志解析、sparse 镜像展开、备份清单与恢复校验的组织方式。自 0.9.0 起，相关实现已全部独立重写，本仓库不再包含源自该项目的实现代码（仅保留接口、常量与错误文案等功能约定）。感谢原作者的分享。
+>
+> **MTKPreloader Tools**（同一作者的后继项目）v15.1.0 版本在其 `backend/vendor/` 下复用了本项目的 `lk_patch`、`payload_dumper`、`oplus_super_packer`（含 `partition_tools`）共 27 个文件（对应本项目提交 `d29b450`），并在 `rawaddr`、`gptstudio`、`firmware`、`server` 及 Web UI 中复用/改写了本项目的部分实现、常量与文案。对方已在 v15.1.0 的 [`THIRD_PARTY_NOTICES.md`](https://github.com/kazaf080726/MTK9400-Pro/blob/main/THIRD_PARTY_NOTICES.md) 中说明。本项目以 GPLv3 发布，上述复用符合许可要求；此处仅作事实披露。
 
 <div align="center">
   <a href="#安装"><img alt="License: GPL v3" src="https://img.shields.io/badge/License-GPLv3-blue.svg"></a>
