@@ -24,12 +24,17 @@ class PayloadError(Exception):
 
 
 _RE_PART_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+_RE_WIN_RESERVED = re.compile(
+    r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.IGNORECASE)
 
 
 def is_safe_partition_name(name):
     """分区名是否可安全用作输出文件名（拒绝路径分隔符/..）。"""
     s = str(name or "")
-    return bool(s) and s not in (".", "..") and _RE_PART_NAME.fullmatch(s) is not None
+    return (bool(s) and s not in (".", "..")
+            and not s.endswith((".", " "))
+            and _RE_WIN_RESERVED.match(s) is None
+            and _RE_PART_NAME.fullmatch(s) is not None)
 
 
 def validate_partition_names(names):

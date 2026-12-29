@@ -7,34 +7,35 @@ def set_file_sparse(handle, is_sparse: bool):
 
 class UnixMTFile(MTIOBase):
     def __init__(self, path: str, mode: str):
-        is_r = 'r' in mode
-        is_w = 'w' in mode
-        is_o = '+' in mode
-        if is_w or is_o:
-            if is_r:
-                flags = os.O_RDWR | os.O_CREAT
-            else:
-                flags = os.O_WRONLY | os.O_CREAT
-            if not is_o:
-                flags |= os.O_TRUNC
-        elif is_r:
+        plus = '+' in mode
+        is_r = 'r' in mode or plus
+        is_w = 'w' in mode or 'a' in mode or plus
+        if 'a' in mode:
+            flags = (os.O_RDWR if is_r else os.O_WRONLY)
+            flags |= os.O_CREAT | os.O_APPEND
+        elif 'w' in mode:
+            flags = (os.O_RDWR if plus else os.O_WRONLY)
+            flags |= os.O_CREAT | os.O_TRUNC
+        elif plus:
+            flags = os.O_RDWR | os.O_CREAT
+        elif 'r' in mode:
             flags = os.O_RDONLY
         else:
             raise ValueError('mode')
         flags |= os.O_CLOEXEC
         self.fd = os.open(path, flags)
         self.can_read = is_r
-        self.can_write = is_w or is_o
-        self.closed = False
+        self.can_write = is_w
+        self._closed = False
 
     def close(self):
-        if self.closed:
+        if self._closed:
             return
         os.close(self.fd)
-        self.closed = True
+        self._closed = True
 
     def closed(self) -> bool:
-        return self.closed
+        return self._closed
 
     def writable(self) -> bool:
         return self.can_write
@@ -44,7 +45,7 @@ class UnixMTFile(MTIOBase):
 
     # return 0 when read at eof
     def read(self, off: int, size: int) -> bytes:
-        if self.closed:
+        if self._closed:
             raise ValueError('Closed!')
 
         if not self.can_read:
@@ -53,53 +54,51 @@ class UnixMTFile(MTIOBase):
         if size == 0:
             return b''
 
-        result = b''
+        chunks = []
         remain = size
-        pos = 0
 
         while remain > 0:
             r = os.pread(self.fd, remain, off)
             n = len(r)
             if n == 0:
                 break
-            pos += n
             remain -= n
             off += n
-            result += r
+            chunks.append(r)
 
-        return result
+        return b''.join(chunks)
 
     def readinto(self, off: int, size: int, ba) -> int:
-        r = self.read(off, size)
+        if size <= 0:
+            return 0
+        r = self.read(off, min(size, len(ba)))
         ba[:len(r)] = r
         return len(r)
 
     def write(self, off: int, content: bytes) -> int:
-        if self.closed:
+        if self._closed:
             raise ValueError('Closed!')
 
         if not self.can_write:
             raise ValueError('Can\'t write!')
 
-        remain = len(content)
         mem = memoryview(content)
-        pos = 0
+        written = 0
 
-        while remain > 0:
-            mem = mem[pos:]
-            d = os.pwrite(self.fd, mem, off)
-            pos += d
-            off += d
-            remain -= d
-        return pos
+        while written < len(mem):
+            d = os.pwrite(self.fd, mem[written:], off + written)
+            if d == 0:
+                raise OSError('write made no progress')
+            written += d
+        return written
 
     def get_size(self) -> int:
-        if self.closed:
+        if self._closed:
             raise ValueError('Closed!')
         return os.fstat(self.fd).st_size
 
     def set_size(self, size: int):
-        if self.closed:
+        if self._closed:
             raise ValueError('Closed!')
         os.ftruncate(self.fd, size)
 

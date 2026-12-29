@@ -22,7 +22,11 @@ class HttpRangeFileMTIO(mtio.MTIOBase):
         return False
 
     def readinto1(self, off: int, sz: int, buf) -> int:
+        if off < 0 or sz < 0:
+            raise ValueError("invalid range")
         if sz == 0:
+            return 0
+        if off >= self.size:
             return 0
 
         end_pos = min(off + sz - 1, self.size - 1)
@@ -38,7 +42,26 @@ class HttpRangeFileMTIO(mtio.MTIOBase):
                 with self.client.stream("GET", self.url, headers=headers) as r:
                     if r.status_code != 206:
                         raise io.UnsupportedOperation(f"Remote did not return partial content: {self.url} {r.status_code} {r.request.headers}")
-                    for chunk in r.iter_bytes(8192):
+                    encoding = (r.headers.get("Content-Encoding") or "").lower()
+                    if encoding not in ("", "identity"):
+                        raise io.UnsupportedOperation(
+                            f"remote applied content-encoding {encoding} "
+                            f"to a range response")
+                    content_range = r.headers.get("Content-Range", "").strip()
+                    if content_range:
+                        try:
+                            unit, _, spec = content_range.partition(" ")
+                            start_s, _, rest = spec.partition("-")
+                            _end_s, _, total_s = rest.partition("/")
+                            if (unit.lower() != "bytes"
+                                    or int(start_s) != off + received
+                                    or (total_s not in ("", "*")
+                                        and int(total_s) != self.size)):
+                                raise ValueError
+                        except ValueError:
+                            raise io.UnsupportedOperation(
+                                f"unexpected Content-Range: {content_range}")
+                    for chunk in r.iter_raw(8192):
                         # 服务端可能多给：只写还缺的部分，绝不越界写 buf。
                         room = expected_size - received
                         piece = chunk[:room]
@@ -54,7 +77,9 @@ class HttpRangeFileMTIO(mtio.MTIOBase):
                 if retry_count >= self.max_retry:
                     raise
                 continue
-            if received == before:
+            if received > before:
+                retry_count = 0
+            else:
                 # 206 但没有数据：没有进展就不能无限重试（否则线程永久挂住）。
                 retry_count += 1
                 if retry_count >= self.max_retry:
@@ -71,30 +96,64 @@ class HttpRangeFileMTIO(mtio.MTIOBase):
     def read(self, off: int, size: int) -> bytes:
         if self.closed():
             raise ValueError('closed!')
+        if size < 0:
+            raise ValueError("negative read size")
 
         ba = bytearray(size)
         n = self.readinto1(off, size, ba)
-        return ba[:n]
+        return bytes(ba[:n])
 
-    def __init__(self, url: str, max_retry = 10, headers=None):
+    def __init__(self, url: str, max_retry=10, headers=None, timeout=30.0):
         if httpx is None:
             raise ImportError(
                 "URL mode requires httpx: pip install httpx")
-        client = httpx.Client()
+        client = httpx.Client(timeout=timeout, follow_redirects=True)
         self.url = url
         self.client = client
         self.max_retry = max_retry
         if headers is not None:
-            self.client.headers = headers
-        h = client.head(url)
-        if h.headers.get("Accept-Ranges", "none") != "bytes":
-            raise ValueError(f"Remote does not support ranges: {url} {h.status_code} {h.request.headers}")
-        size = int(h.headers.get("Content-Length", 0))
-        if size == 0:
-            raise ValueError(f"Remote has no length: {url}")
-        self.size = size
-        self.transferred_bytes = 0
-        self.lock = Lock()
+            self.client.headers.update(headers)
+        # Range 偏移必须落在原始文件字节上；不能让 httpx 自动解压。
+        self.client.headers["Accept-Encoding"] = "identity"
+        try:
+            h = None
+            try:
+                h = client.head(url)
+            except httpx.HTTPError:
+                h = None
+            accepts_ranges = False
+            size = 0
+            if h is not None and h.status_code == 200:
+                accepts_ranges = (
+                    h.headers.get("Accept-Ranges", "").lower() == "bytes")
+                try:
+                    size = int(h.headers.get("Content-Length", 0) or 0)
+                except ValueError:
+                    size = 0
+            if not accepts_ranges or size <= 0:
+                with client.stream(
+                        "GET", url,
+                        headers={"Range": "bytes=0-0"}) as r:
+                    if r.status_code != 206:
+                        raise ValueError(
+                            f"Remote does not support ranges: {url} "
+                            f"{r.status_code} {r.request.headers}")
+                    content_range = r.headers.get("Content-Range", "")
+                    total = (content_range.rsplit("/", 1)[-1]
+                             if "/" in content_range else "")
+                    try:
+                        size = int(total)
+                    except ValueError:
+                        raise ValueError(
+                            f"Remote has no length: {url} {content_range}")
+            if size <= 0:
+                raise ValueError(f"Remote has no length: {url}")
+            self.size = size
+            self.transferred_bytes = 0
+            self.lock = Lock()
+        except Exception:
+            client.close()
+            raise
 
     def get_size(self) -> int:
         return self.size
@@ -106,7 +165,8 @@ class HttpRangeFileMTIO(mtio.MTIOBase):
         raise NotImplementedError()
 
     def close(self):
-        self.client.close()
+        if not self.client.is_closed:
+            self.client.close()
 
     def closed(self) -> bool:
         return self.client.is_closed

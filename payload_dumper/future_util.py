@@ -99,6 +99,9 @@ class CombinedFuture(Future[Future | None]):
 
 def wait_interruptible(fs, timeout=None, return_when=ALL_COMPLETED):
     # https://github.com/agronholm/anyio/discussions/533
+    fs = list(fs)
+    if not fs:
+        return set(), set()
     if sys.platform == 'win32' and timeout is None:
         # TODO: timeout is not None?
         while True:
@@ -113,6 +116,8 @@ def wait_interruptible(fs, timeout=None, return_when=ALL_COMPLETED):
                         break
             elif return_when == FIRST_EXCEPTION:
                 for t in dones:
+                    if t.cancelled():
+                        continue
                     if t.exception(0) is not None:
                         need_return = True
                         break

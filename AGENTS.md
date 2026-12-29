@@ -76,6 +76,10 @@ GUI 不直接调 mtkclient 的 API，而是起 `mtk.py server` 子进程并复�
   公共面只有 `process_file` 等导出，测试直接 import 实现模块，不要为测试扩公开 API。
 - `oplus_super_packer/`（无 `__init__.py`，按脚本调用，内含 lpmake 等二进制）、
   `payload_dumper/`：同样是 vendored helper，改动前先看各自 README/头部说明。
+- `payload_dumper/` 的本地改动集中在 manifest/压缩流完整性、ZIP64、分区最终
+  SHA256、失败/取消收尾与原子输出（`dumper.py`）、ZIP 解析（`ziputil.py`）、
+  Range 原始字节校验（`http_file.py`）和 `mtio/`；回归测试见
+  `tests/test_payload_dumper.py`。
 
 ## 环境
 

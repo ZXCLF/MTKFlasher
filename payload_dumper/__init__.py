@@ -67,6 +67,15 @@ def main():
         payload_file = http_file.HttpRangeFileMTIO(payload_file, headers=headers)
     else:
         payload_file = mtio.MTFile(payload_file, "r")
+    progress_state = {"last_pct": -1}
+
+    def progress_cb(done, total, name):
+        pct = (done * 100 // total) if total else 0
+        if pct != progress_state["last_pct"]:
+            progress_state["last_pct"] = pct
+            print("\r[%s] %d/%d ops (%d%%)" % (name, done, total, pct),
+                  end="", flush=True)
+
     dumper = Dumper(
         payload_file,
         args.out,
@@ -77,8 +86,7 @@ def main():
         list_partitions=args.list,
         extract_metadata=args.metadata,
         output_files=output_files,
-        progress_cb=lambda done, total, name: print(
-            "\r[%s] %d/%d ops" % (name, done, total), end="", flush=True),
+        progress_cb=progress_cb,
     )
 
     dumper.run()

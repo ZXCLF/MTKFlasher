@@ -32,16 +32,16 @@ class WindowsMTFile(MTIOBase):
         self.handle = win32file.CreateFile(path, access_flags, share_mode, None, creation_disposition, 0, None)
         self.can_read = is_r
         self.can_write = is_w or is_o
-        self.closed = False
+        self._closed = False
 
     def close(self):
-        if self.closed:
+        if self._closed:
             return
         self.handle.Close()
-        self.closed = True
+        self._closed = True
 
     def closed(self) -> bool:
-        return self.closed
+        return self._closed
 
     def writable(self) -> bool:
         return self.can_write
@@ -84,6 +84,8 @@ class WindowsMTFile(MTIOBase):
                     raise exc
             n = win32file.GetOverlappedResult(self.handle, overlapped, True)
             # print('read', n, 'remain', remain, 'pos', pos, 'off', off)
+            if n == 0:
+                break
             pos += n
             remain -= n
             off += n
@@ -91,7 +93,7 @@ class WindowsMTFile(MTIOBase):
         return pos
 
     def readinto(self, off: int, size: int, ba) -> int:
-        if self.closed:
+        if self._closed:
             raise ValueError('Closed!')
 
         if not self.can_read:
@@ -105,7 +107,7 @@ class WindowsMTFile(MTIOBase):
         return out[:sz]
 
     def write(self, off: int, content: bytes) -> int:
-        if self.closed:
+        if self._closed:
             raise ValueError('Closed!')
 
         if not self.can_write:
@@ -121,6 +123,8 @@ class WindowsMTFile(MTIOBase):
             overlapped.Offset = off & 0xffffffff
             overlapped.OffsetHigh = off >> 32
             rc, d = win32file.WriteFile(self.handle, mem, overlapped)
+            if d == 0:
+                raise OSError('write made no progress')
             pos += d
             off += d
             remain -= d
@@ -135,6 +139,6 @@ class WindowsMTFile(MTIOBase):
         win32file.SetEndOfFile(self.handle)
 
     def set_sparse(self, is_sparse: bool):
-        if self.closed:
+        if self._closed:
             raise ValueError('Closed!')
         set_file_sparse(self.handle, is_sparse)

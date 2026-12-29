@@ -43,7 +43,8 @@ def get_zip_stored_entry_offset(file: mtio.MTIOBase, name: str):
             start = 0
             try_sz = sz
         data = file.read(start, try_sz)
-        assert len(data) == try_sz
+        if len(data) != try_sz:
+            raise ValueError('truncated EOCD scan window')
         for length in range(1, try_sz - zip_eocd_size + 1):
             l, = struct.unpack('<H', data[-length-2:-length])
             if (l == length and
@@ -85,6 +86,8 @@ def get_zip_stored_entry_offset(file: mtio.MTIOBase, name: str):
         is_zip64 = True
 
     data = file.read(cd_off, cd_sz)
+    if len(data) != cd_sz:
+        raise ValueError('central directory truncated')
     i = 0
     p = 0
 
@@ -107,11 +110,17 @@ def get_zip_stored_entry_offset(file: mtio.MTIOBase, name: str):
         #print(file_name)
         if file_name == name_utf8:
             compression_method = cd[4]
+            if cd[3] & 0x1:
+                raise ValueError("encrypted zip entry not supported")
             file_compressed_size = cd[8]
             file_uncompressed_size = cd[9]
             file_lfh_off = cd[16]
             disk_number = cd[13]
-            if is_zip64:
+            if (is_zip64
+                    or file_uncompressed_size == 0xffffffff
+                    or file_compressed_size == 0xffffffff
+                    or file_lfh_off == 0xffffffff
+                    or disk_number == 0xffff):
                 ep = p + zip_cdfh_size + file_name_length
                 ee = ep + extra_field_length
                 while ee - ep >= 4:
@@ -139,6 +148,12 @@ def get_zip_stored_entry_offset(file: mtio.MTIOBase, name: str):
             #print(f'{i=} {p=} {file_name=} {compression_method=} {file_uncompressed_size=} {file_lfh_off=} {file_uncompressed_size=} {disk_number=}')
             if compression_method != ZIP_STORED:
                 raise ValueError(f'target not stored: {compression_method=}')
+            if disk_number != 0:
+                raise ValueError("multi-disk zip not supported")
+            if file_compressed_size != file_uncompressed_size:
+                raise ValueError(
+                    f'stored entry size mismatch: '
+                    f'{file_compressed_size=} {file_uncompressed_size=}')
             lfh_offset = file_lfh_off
             entry_size = file_uncompressed_size
             break
@@ -156,5 +171,7 @@ def get_zip_stored_entry_offset(file: mtio.MTIOBase, name: str):
     file_name_length = file_header[9]
     extra_field_length = file_header[10]
     real_off = lfh_offset + zip_fh_size + file_name_length + extra_field_length
+    if real_off < 0 or real_off + entry_size > file.get_size():
+        raise ValueError('target entry extends past end of zip')
 
     return real_off, entry_size

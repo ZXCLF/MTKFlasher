@@ -15,6 +15,11 @@ def test_safe_partition_name_rejects_bad(name):
     assert not pl.is_safe_partition_name(name)
 
 
+@pytest.mark.parametrize("name", ["con", "NUL.txt", "system.", "aux"])
+def test_safe_partition_name_rejects_windows_reserved(name):
+    assert not pl.is_safe_partition_name(name)
+
+
 def test_validate_partition_names_raises_on_traversal():
     with pytest.raises(pl.PayloadError, match="非法分区名"):
         pl.validate_partition_names(["system", "../../.ssh/authorized_keys"])

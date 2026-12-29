@@ -111,14 +111,23 @@ if USE_IO:
                 return self.f.read(size)
 
         def readinto(self, off: int, size: int, ba) -> int:
+            if size <= 0:
+                return 0
             with self.lock:
                 self.f.seek(off, os.SEEK_SET)
-                return self.f.readinto(ba)
+                return self.f.readinto(memoryview(ba)[:size])
 
         def write(self, off: int, content: bytes) -> int:
             with self.lock:
                 self.f.seek(off, os.SEEK_SET)
-                return self.f.write(content)
+                mem = memoryview(content)
+                written = 0
+                while written < len(mem):
+                    n = self.f.write(mem[written:])
+                    if n == 0:
+                        raise OSError('write made no progress')
+                    written += n
+                return written
 
         def get_size(self) -> int:
             return os.fstat(self.f.fileno()).st_size
@@ -133,10 +142,14 @@ if USE_IO:
             return self.f.writable()
 
         def close(self):
-            self.f.close()
+            with self.lock:
+                self.f.close()
 
         def closed(self) -> bool:
             return self.f.closed
+
+        def set_sparse(self, is_sparse):
+            set_file_sparse(self.f.fileno(), is_sparse)
     MTFile = FileMTFile
 else:
     if sys.platform == 'win32':
@@ -145,4 +158,3 @@ else:
     else:
         from ._unix import UnixMTFile, set_file_sparse
         MTFile = UnixMTFile
-
