@@ -7,12 +7,25 @@ import atexit
 import argparse
 import subprocess
 import tempfile
+import struct
 
 import colorama
 colorama.init(autoreset=True)
 
+# Local modifications in MTKFlasher (not upstream):
+# - pack all partitions from super_def, including existing B-slot placeholders;
+#   --abab only synthesizes missing B slots and derives the B group from the
+#   A group instead of hardcoding qti_dynamic_partitions_b.
+# - convert sparse override images before sizing.
+# - verify metadata by default when super_meta is available, including sparse
+#   output, and write super.img atomically.
 VERSION_STRING = 'v1.0.1'
 DEBUG_ENABLED = False
+
+# super.img 的布局：4096 字节保留区 + 主/备 geometry 各 4096 字节，
+# 主 metadata 从 12288 开始。官方的 super_meta.raw 是“geometry + metadata”，
+# 对应 super.img 里从 8192 开始的那一段（备用 geometry + 主 metadata）。
+METADATA_VERIFY_OFFSET = 8192
 
 
 def bright_text(text: str) -> str:
@@ -52,18 +65,29 @@ def msg_error(msg: str, rtn=False) -> str:
 
 
 def align_up(n: int, align_size: int = 4096) -> int:
-    return (n + align_size - 1) & ~(align_size - 1)
+    if align_size <= 0:
+        raise ValueError(f'align_size must be positive, got {align_size}')
+    return ((n + align_size - 1) // align_size) * align_size
 
 
 def exe_cmd(cmd: list[str]) -> None:
     try:
         msg_info(f'EXEC CMD: {shlex.join(cmd)}')
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        if result.returncode != 0:
-            msg_error(f'EXEC stderr: \n{result.stderr}')
+        # 实时转发子进程输出：lpmake 在大镜像上耗时很长，不能等结束才显示。
+        # errors='replace'：工具输出的路径可能不是 UTF-8（Windows 中文目录），
+        # 默认 strict 解码会让整个打包以 EXEC EXCEPTION 失败。
+        creationflags = (getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                         if os.name == 'nt' else 0)
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors='replace', bufsize=1,
+            creationflags=creationflags)
+        for line in proc.stdout:
+            print(line, end='', flush=True)
+        rc = proc.wait()
+        if rc != 0:
+            msg_error(f'EXEC failed (rc={rc})')
             sys.exit(-1)
-        else:
-            msg_info(f'EXEC stdout: {result.stdout}')
     except Exception as e:
         msg_error(f'EXEC EXCEPTION: {str(e)}')
         sys.exit(-1)
@@ -73,6 +97,128 @@ def is_sparse_image(part_path: str) -> bool:
     with open(part_path, 'rb') as f:
         magic = f.read(4)
     return magic == b'\x3A\xFF\x26\xED'
+
+
+def read_sparse_range(path: str, offset: int, length: int) -> bytes:
+    """读取 Android sparse 镜像 [offset, offset+length)，不展开整个镜像。
+
+    只读取 metadata 校验需要的几 KB，避免为校验再展开 GB 级 super.img。
+    """
+    end = offset + length
+    out = bytearray()
+    with open(path, 'rb') as f:
+        header = f.read(28)
+        if len(header) < 28:
+            raise ValueError('sparse header truncated')
+        (magic, _major, _minor, file_hdr_sz, chunk_hdr_sz, blk_sz,
+         _total_blks, total_chunks, _checksum) = struct.unpack('<IHHHHIIII',
+                                                              header)
+        if magic != 0xED26FF3A:
+            raise ValueError('not an Android sparse image')
+        if file_hdr_sz > 28:
+            f.seek(file_hdr_sz)
+        out_pos = 0
+        for _ in range(total_chunks):
+            if out_pos >= end:
+                break
+            chunk = f.read(chunk_hdr_sz)
+            if len(chunk) < 12:
+                raise ValueError('sparse chunk header truncated')
+            chunk_type, _reserved, chunk_sz, total_sz = struct.unpack_from(
+                '<HHII', chunk, 0)
+            data_size = chunk_sz * blk_sz
+            payload_size = total_sz - chunk_hdr_sz
+            chunk_start = out_pos
+            chunk_end = out_pos + data_size
+            if chunk_end <= offset:
+                if payload_size > 0:
+                    f.seek(payload_size, 1)
+                out_pos = chunk_end
+                continue
+            overlap_start = max(offset, chunk_start)
+            overlap_end = min(end, chunk_end)
+            rel_start = overlap_start - chunk_start
+            need = overlap_end - overlap_start
+            if chunk_type == 0xCAC1:          # RAW
+                if rel_start > 0:
+                    f.seek(rel_start, 1)
+                data = f.read(need)
+                if len(data) != need:
+                    raise ValueError('sparse RAW chunk truncated')
+                out.extend(data)
+                remaining = payload_size - rel_start - need
+                if remaining > 0:
+                    f.seek(remaining, 1)
+            elif chunk_type == 0xCAC2:        # FILL
+                fill = f.read(4)
+                if len(fill) < 4:
+                    raise ValueError('sparse FILL chunk truncated')
+                # FILL 是 4 字节模式在整个 chunk 上循环；从 rel_start 开始时
+                # 必须保持相位，否则跨 chunk 的读取会错位。
+                reps = (rel_start + need + 3) // 4
+                out.extend((fill * reps)[rel_start:rel_start + need])
+                if payload_size > 4:
+                    f.seek(payload_size - 4, 1)
+            elif chunk_type == 0xCAC3:        # DONT_CARE
+                out.extend(b'\x00' * need)
+                if payload_size > 0:
+                    f.seek(payload_size, 1)
+            elif chunk_type == 0xCAC4:        # CRC32
+                if payload_size > 0:
+                    f.seek(payload_size, 1)
+            else:
+                raise ValueError(f'unknown sparse chunk type 0x{chunk_type:x}')
+            out_pos = chunk_end
+    if len(out) != length:
+        raise ValueError('sparse image does not cover requested range')
+    return bytes(out)
+
+
+def prepare_raw_image(src_path: str, temp_dir: str, label: str) -> str:
+    """返回可直接交给 lpmake 的 raw 路径；sparse 镜像先展开到 temp_dir。"""
+    if not os.path.exists(src_path):
+        msg_error(f'Partition image not found {bright_text(src_path)}')
+        sys.exit(-1)
+    if is_sparse_image(src_path):
+        raw_path = os.path.join(temp_dir, f'raw_{label}')
+        exe_cmd(['simg2img', src_path, raw_path])
+        return raw_path
+    return src_path
+
+
+def resolve_super_meta(arg_path: str, super_meta_path: str) -> str:
+    """解析 super_meta 路径；兼容指向真正 .raw 文件的小文本指针文件。"""
+    path = os.path.join(arg_path, *str(super_meta_path).split('/'))
+    try:
+        if os.path.exists(path) and os.path.getsize(path) < 4096:
+            with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+                name = f.read().strip()
+            if name and '\n' not in name:
+                candidate = os.path.join(os.path.dirname(path),
+                                         *name.split('/'))
+                if os.path.exists(candidate):
+                    return candidate
+    except OSError:
+        pass
+    return path
+
+
+def verify_super_meta(super_meta_raw: str, super_img_path: str) -> None:
+    with open(super_meta_raw, 'rb') as f:
+        original_meta = f.read()
+    if is_sparse_image(super_img_path):
+        meta_raw = read_sparse_range(super_img_path, METADATA_VERIFY_OFFSET,
+                                     len(original_meta))
+    else:
+        with open(super_img_path, 'rb') as f:
+            f.seek(METADATA_VERIFY_OFFSET)
+            meta_raw = f.read(len(original_meta))
+    if meta_raw == original_meta:
+        msg_info(f'{bright_text(super_meta_raw)} MATCH')
+        return
+    msg_error(f'{bright_text(super_meta_raw)} NOT MATCH !!!')
+    msg_error('super.img layout does not match super_meta; aborting')
+    sys.exit(-1)
 
 
 def super_packer(args: argparse.Namespace) -> None:
@@ -156,13 +302,19 @@ def super_packer(args: argparse.Namespace) -> None:
         nvid = 0
         version_info_path = os.path.join(arg_path, 'version_info.txt')
         if os.path.exists(version_info_path):
-            with open(version_info_path, 'r', encoding='utf-8') as f:
+            with open(version_info_path, 'r', encoding='utf-8-sig') as f:
                 temp = f.read()
             json_version_info = json.loads(temp)
             nvid = json_version_info[0]['nv_id']
+            # version_info.txt 里 nv_id 是字符串（如 "10010111"），统一转成整数
+            if isinstance(nvid, str):
+                if not nvid.isdigit():
+                    msg_error(f'Invalid nv_id: {nvid}')
+                    sys.exit(-1)
+                nvid = int(nvid)
             msg_info(f'nv_id : {nvid}')
         super_def_path = os.path.join(
-            arg_path, 'META', f'super_def.{nvid:08}.json')
+            arg_path, 'META', f'super_def.{nvid:08d}.json')
         path_exists(super_def_path)
         with open(super_def_path, 'r') as f:
             sd = json.load(f)
@@ -200,139 +352,176 @@ def super_packer(args: argparse.Namespace) -> None:
     lpmake_cmd.append(f'super:{device_size}:{device_aligment}')
 
     # ============================ add groups ==============================
-    groups = set()
+    declared_groups = {'default'}
     for group in sd['groups']:
         group_name = group['name']
+        declared_groups.add(group_name)
         if group_name != 'default':
             maximum_size = group['maximum_size']
             lpmake_cmd.append('--group')
             lpmake_cmd.append(f'{group_name}:{maximum_size}')
-            groups.add(group_name)
-    groups = list(groups)
 
     # ============================ add partitions ==========================
-    for partition in sd['partitions']:
-        group_name = partition['group_name']
-        if group_name.endswith('_a'):
-            if DEBUG_ENABLED:
-                print()
+    def is_placeholder(partition):
+        part_name = partition['name']
+        if pack_mode in (1, 2):
+            # FULL_OTA 只提供 A 槽镜像，B 槽是 0 大小占位
+            return part_name.endswith('_b')
+        return part_name.endswith('_b') and not partition.get('path')
 
-            # ====================== get partition info ====================
+    def add_partition(part_name, group_name, final_size, raw_image_path=None):
+        if group_name not in declared_groups:
+            msg_error(f'Partition {part_name} references undeclared group '
+                      f'{group_name}')
+            sys.exit(-1)
+        lpmake_cmd.extend([
+            '--partition', f'{part_name}:readonly:{final_size}:{group_name}',
+        ])
+        if raw_image_path is not None:
+            lpmake_cmd.extend(['--image', f'{part_name}={raw_image_path}'])
+
+    # 官方 metadata 的分区表是 a/b 交错排列（system_a, system_b,
+    # system_ext_a, system_ext_b, ...），而 super_def 通常把所有 _a 写在一起、
+    # 所有 _b 写在一起。按 A 槽顺序把对应的 B 槽插到后面，才能与 super_meta
+    # 逐字节一致。--abab 时如果 B 槽条目不存在，在这里补 0 大小占位。
+    partitions = list(sd['partitions'])
+    if any(p['name'].endswith('_a') for p in partitions):
+        by_name = {p['name']: p for p in partitions}
+        ordered = []
+        seen = set()
+        for partition in partitions:
             part_name = partition['name']
-            part_size = partition.get('size', 0)
-            # get partition path
-            if pack_mode == 0:
-                # get path from super_def.json
-                path_in_def = str(partition['path'])
-                path_in_def = os.path.join(*path_in_def.split('/'))
-                part_path = os.path.join(arg_path, path_in_def)
-            else:
-                # get path from full ota dir with name
-                part_path = os.path.join(arg_fullota, f'{part_name[:-2]}.img')
-
-            # custom image overrides: my_preload via --preload, my_company via --company
-            override = None
-            if part_name.startswith('my_preload') and arg_preload is not None:
-                override = arg_preload
-                msg_info(f'Using {arg_preload} for {part_name}')
-            elif part_name.startswith('my_company') and arg_company is not None:
-                override = arg_company
-                msg_info(f'Using {arg_company} for {part_name}')
-
-            if override is not None:
-                # 用户显式覆盖：直接使用，既不再从包内镜像转换，也不能反过来
-                # 用包内镜像覆盖掉用户给的文件（旧实现会覆盖 raw_image_path）。
-                raw_image_path = override
-            else:
-                raw_image_path = os.path.join(
-                    temp_dir, f'raw_{part_name[:-2]}')
-                # ============= convert sparse to raw if needed ================
-                if os.path.exists(part_path) and is_sparse_image(part_path):
-                    if not DEBUG_ENABLED:
-                        print()
-                    exe_cmd(['simg2img', part_path, raw_image_path])
+            if not part_name.endswith('_a'):
+                continue
+            ordered.append(partition)
+            seen.add(part_name)
+            b_name = part_name[:-2] + '_b'
+            b_partition = by_name.get(b_name)
+            if b_partition is None and arg_abab:
+                a_group = partition['group_name']
+                b_group = None
+                if (a_group.endswith('_a')
+                        and a_group[:-2] + '_b' in declared_groups):
+                    b_group = a_group[:-2] + '_b'
+                elif 'qti_dynamic_partitions_b' in declared_groups:
+                    b_group = 'qti_dynamic_partitions_b'
                 else:
-                    if not os.path.exists(part_path):
-                        msg_error(
-                            f'Partition image not found {bright_text(part_path)}')
-                        sys.exit(-1)
-                    raw_image_path = part_path
-
-            # =================== get and verify size ======================
-            real_size = os.path.getsize(raw_image_path)
-            if pack_mode == 1 or pack_mode == 2:
-                # get size from file
-                msg_debug(f'{part_name} origin  size: {real_size}')
-                align_size = align_up(real_size, block_size)
-                msg_debug(f'{part_name} aligned size: {align_size}')
-                final_size = align_size
-            elif part_name.startswith('my_preload') and arg_preload is not None:
-                # get preload size from file
-                msg_debug(f'my_preload origin  size: {real_size}')
-                align_size = align_up(real_size, block_size)
-                msg_debug(f'my_preload aligned size: {align_size}')
-                final_size = align_size
-            else:
-                # get size from super_def.json
-                real_size = os.path.getsize(raw_image_path)
-                msg_debug(f'{part_name} def     size: {part_size}')
-                msg_debug(f'{part_name} origin  size: {real_size}')
-                align_size = align_up(real_size, block_size)
-                msg_debug(f'{part_name} aligned size: {align_size}')
-                if int(part_size) == int(align_size):
-                    final_size = align_size
-                else:
-                    msg_error(f'{part_name} size mismatch! '
-                              f'def={part_size} aligned={align_size}')
+                    b_groups = [g for g in declared_groups
+                                if g.endswith('_b')]
+                    if len(b_groups) == 1:
+                        b_group = b_groups[0]
+                if b_group is None:
+                    msg_error(f'Cannot determine B-slot group for {part_name}; '
+                              f'add a matching _b group or list {b_name} in '
+                              f'super_def.json')
                     sys.exit(-1)
+                b_partition = {'name': b_name, 'group_name': b_group}
+                by_name[b_name] = b_partition
+            if b_partition is not None:
+                ordered.append(b_partition)
+                seen.add(b_name)
+        for partition in partitions:
+            if partition['name'] not in seen:
+                ordered.append(partition)
+                seen.add(partition['name'])
+        partitions = ordered
 
-            # ==================== append lpmake cmd =======================
-            lpmake_cmd.extend([
-                '--partition', f'{part_name}:readonly:{final_size}:{group_name}',
-                '--image', f'{part_name}={raw_image_path}',
-            ])
-            # add b partition if abab layout as super_meta.raw
-            if arg_abab:
-                lpmake_cmd.extend([
-                    '--partition', f'{part_name[:-1]}b:readonly:0:qti_dynamic_partitions_b',
-                ])
+    for partition in partitions:
+        part_name = partition['name']
+        group_name = partition['group_name']
+        if is_placeholder(partition):
+            add_partition(part_name, group_name, 0)
+            continue
+
+        part_size = partition.get('size', 0)
+        if pack_mode == 0:
+            if not partition.get('path'):
+                msg_error(f'Partition {part_name} has no path in super_def.json')
+                sys.exit(-1)
+            path_in_def = str(partition['path'])
+            path_in_def = os.path.join(*path_in_def.split('/'))
+            part_path = os.path.join(arg_path, path_in_def)
+        else:
+            base = part_name[:-2] if part_name.endswith('_a') else part_name
+            part_path = os.path.join(arg_fullota, f'{base}.img')
+
+        # custom image overrides: my_preload via --preload, my_company via --company
+        override = None
+        if part_name.startswith('my_preload') and arg_preload is not None:
+            override = arg_preload
+            msg_info(f'Using {arg_preload} for {part_name}')
+        elif part_name.startswith('my_company') and arg_company is not None:
+            override = arg_company
+            msg_info(f'Using {arg_company} for {part_name}')
+
+        source = override if override is not None else part_path
+        raw_image_path = prepare_raw_image(source, temp_dir, part_name)
+
+        real_size = os.path.getsize(raw_image_path)
+        align_size = align_up(real_size, block_size)
+        if pack_mode in (1, 2):
+            final_size = align_size
+        elif part_name.startswith('my_preload') and arg_preload is not None:
+            final_size = align_size
+        elif int(part_size) == int(align_size):
+            final_size = align_size
+        else:
+            msg_error(f'{part_name} size mismatch! '
+                      f'def={part_size} aligned={align_size}')
+            sys.exit(-1)
+        msg_debug(f'{part_name} def size: {part_size} origin: {real_size} '
+                  f'aligned: {align_size}')
+        add_partition(part_name, group_name, final_size, raw_image_path)
+
     # generate super.img path
     if pack_mode == 0:
         super_img_path = os.path.join(arg_path, 'IMAGES', 'super.img')
     else:
         super_img_path = os.path.join(arg_fullota, 'super.img')
-    # 输出位置固定（lpmake 只接受 --output），覆盖既有 super.img 是正常重打包
-    # 流程，不能拒绝；但至少要明确告知，否则用户会以为上一次的镜像还在。
     if os.path.exists(super_img_path):
         msg_warn(f'Overwriting existing {bright_text(super_img_path)}')
+    # 先写同目录临时文件，校验通过后再原子替换；失败时保留旧 super.img。
+    tmp_output = f'{super_img_path}.tmp.{os.getpid()}'
+    if os.path.exists(tmp_output):
+        try:
+            os.remove(tmp_output)
+        except OSError:
+            pass
     lpmake_cmd.append('--output')
-    lpmake_cmd.append(super_img_path)
+    lpmake_cmd.append(tmp_output)
     msg_warn(shlex.join(lpmake_cmd))
 
-    exe_cmd(lpmake_cmd)
+    try:
+        exe_cmd(lpmake_cmd)
 
-    # ========================== verify handling ===========================
-    print()
-    if (arg_abab) and ((arg_fullota is None) and (arg_preload is None) and (arg_company is None)):
-        super_meta_raw = os.path.join(
-            arg_path, os.path.join(*super_meta_path.split('/')))
-        path_exists(super_meta_raw)
-        msg_info(f"{bright_text(super_meta_raw)} verify start...")
-        with open(super_meta_raw, 'rb') as f:
-            original_meta = f.read()
-        with open(super_img_path, 'rb') as f:
-            f.seek(8192)
-            meta_raw = f.read(len(original_meta))
-        if meta_raw == original_meta:
-            msg_info(f"{bright_text(super_meta_raw)} MATCH")
+        # ========================== verify handling =======================
+        print()
+        skip_reasons = []
+        if arg_fullota is not None:
+            skip_reasons.append('--fullota')
+        if arg_preload is not None:
+            skip_reasons.append('--preload')
+        if arg_company is not None:
+            skip_reasons.append('--company')
+        if skip_reasons:
+            msg_warn('Skip verify: ' + ', '.join(skip_reasons))
         else:
-            msg_error(f"{bright_text(super_meta_raw)} NOT MATCH !!!")
-            # 镜像已写出，但与官方 super_meta 不一致：不能以成功退出码结束，
-            # 否则上层会提示"合成完成"，用户刷进去才发现布局不对。
-            msg_error('super.img layout does not match super_meta; aborting')
-            sys.exit(-1)
-    else:
-        msg_warn('Skip verify due to custom images used!')
+            super_meta_raw = resolve_super_meta(arg_path, super_meta_path)
+            if not os.path.exists(super_meta_raw):
+                msg_warn('Skip verify: super_meta not found '
+                         f'{bright_text(super_meta_raw)}')
+            else:
+                msg_info(f'{bright_text(super_meta_raw)} verify start...')
+                verify_super_meta(super_meta_raw, tmp_output)
+
+        os.replace(tmp_output, super_img_path)
+    except BaseException:
+        if os.path.exists(tmp_output):
+            try:
+                os.remove(tmp_output)
+            except OSError:
+                pass
+        raise
 
     # END
     msg_info('Super packing completed!')
@@ -413,7 +602,7 @@ by AaronXenos (https://github.com/AaronXenos)
                         help='lpmake option: --sparse')
     # other options
     parser.add_argument('--abab', action='store_true',
-                        help='make layout as super_meta.raw')
+                        help='add missing B-slot placeholders (layout as super_meta.raw)')
     parser.add_argument('--fullota', type=str, default=None, metavar='PATH',
                         help='pack super from FULL_OTA')
     parser.add_argument('-vv', '--verbose', action='store_true',

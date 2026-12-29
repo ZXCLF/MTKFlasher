@@ -63,6 +63,7 @@ python oplus_super_packer.py --path ./super_def.json --fullota ./FULL_OTA
 - `--binpath PATH`: directory containing `lpmake` and `simg2img`; defaults to bundled `partition_tools`.
 - `--preload PATH`: custom `my_preload` image.
 - `--company PATH`: custom `my_company` image.
-- `--vab/--no-vab`, `--mslots {2,3}`, `--sparse`, `--abab`: pass-through lpmake behaviors.
+- `--vab/--no-vab`, `--mslots {2,3}`, `--sparse`: pass-through lpmake behaviors.
+- `--abab`: add missing B-slot placeholders so the layout matches `super_meta.raw`; existing B entries in `super_def.json` are used automatically.
 
-Output is written to `super.img` alongside your inputs; when verifying ABAB layout with stock images, metadata is checked automatically.
+Output is written to `super.img` alongside your inputs (via a temporary file, so a failed run keeps the previous image). When `super_meta.raw` is available and no custom/fullota inputs are used, metadata is verified automatically, including for sparse output.

@@ -262,7 +262,8 @@ class SuperPage(QWidget):
             ToolTipFilter(self.chk_sparse, showDelay=300, position=ToolTipPosition.TOP))
         bar2.addWidget(self.chk_sparse)
         self.chk_abab = CheckBox("ABAB 布局")
-        self.chk_abab.setToolTip("按 super_meta.raw 排布 ABAB 布局（少见，通常不勾）。")
+        self.chk_abab.setToolTip(
+            "补缺失的 B 槽占位（super_def 已列 B 槽时无需勾选）。")
         self.chk_abab.installEventFilter(
             ToolTipFilter(self.chk_abab, showDelay=300, position=ToolTipPosition.TOP))
         bar2.addWidget(self.chk_abab)
