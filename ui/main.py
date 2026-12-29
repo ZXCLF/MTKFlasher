@@ -758,6 +758,11 @@ class MainWindow(FluentWindow):
             backup.lbl_status.setText("正在取消…")
             self.append_log("[中止] 正在取消备份校验…\n")
             return
+        super_page = getattr(self, "tab_super", None)
+        if super_page is not None and super_page.is_busy():
+            super_page._abort()
+            self.append_log("[中止] 正在中止 super 合成…\n")
+            return
         # 复位忙碌状态与 UI（server 被杀不会走正常 done 收尾）
         self.busy = False
         self.sm.state = AppState.IDLE
@@ -989,6 +994,10 @@ class MainWindow(FluentWindow):
             self.append_log("[忙] 已有任务在运行\n")
             return False
         self.busy = True
+        # 清掉可能残留的旧序列，避免本地任务进度被 _render_progress 按旧
+        # _seq_total 重新换算。
+        self._seq = None
+        self._seq_done = None
         self._cur_kind = None    # 本地重活不写设备，abort() 不需要危险确认
         self.sm.state = AppState.WORKING
         self.lbl_op.setText(label)
@@ -1055,6 +1064,18 @@ class MainWindow(FluentWindow):
 
     def on_progress(self, pct):
         self._render_progress(pct)
+
+    def set_progress_indeterminate(self, text=None):
+        """本地任务的不确定进度：进度条进入忙碌动画。"""
+        self.progress.setRange(0, 0)
+        self.lbl_pct.setText("…")
+        if text:
+            self.lbl_op.setText(text)
+
+    def set_progress_determinate(self):
+        """恢复普通 0-100 进度条（不确定进度结束时调用）。"""
+        if self.progress.minimum() == 0 and self.progress.maximum() == 0:
+            self.progress.setRange(0, 100)
 
     def on_device(self, ev):
         key = ev["field"]

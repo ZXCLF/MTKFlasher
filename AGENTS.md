@@ -38,6 +38,10 @@ GUI 不直接调 mtkclient 的 API，而是起 `mtk.py server` 子进程并复�
   `tests/test_server_protocol.py` 分别覆盖 worker 侧和引擎侧。
 - 引擎写失败常只打日志、退出码仍为 0（如 `da_write` 找不到分区）。失败判定靠
   `ui/session.py` 的 `RE_PART_MISSING` / `RE_WRITE_FAILED`，不要只信 returncode。
+- super 合成走另一套本地协议：`oplus_super_packer.py` 在 stdout 输出
+  `@@SUPER@@<percent>\t<text>`（`-1` 为不确定进度），`SuperPackerWorker` 解析成
+  `progress` 信号并过滤掉这些行，`SuperPage` 驱动主窗口的全局进度条。两侧前缀
+  必须一致。
 - 危险分区只有一处来源：`ui/backup.py:danger_reason()`。写/擦路径都必须经过它，
   不要在各页面另建名单（历史上就是漏了这个导致 nvram/persist 走了普通确认）。
 - LK 修补落盘前有三条强制风险确认（`LkPage._ack_checkboxes()`，含"当前手机处于解锁

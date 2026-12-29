@@ -7,7 +7,8 @@
 
 实现方式（子进程调用）：
     直接 `python oplus_super_packer.py --path <固件包> ...` 起子进程，流式读它的 stdout
-    进日志区。工具自己负责解析 super_def.json、sparse→raw 展开、lpmake 组装、Virtual A/B
+    进日志区；其中 `@@SUPER@@<percent>\t<text>` 进度行驱动主窗口的全局进度条。
+    工具自己负责解析 super_def.json、sparse→raw 展开、lpmake 组装、Virtual A/B
     和 super_meta 校验。
     工具及其自带的 partition_tools_linux(lpmake/simg2img) 位于 MTKFlasher 同级的
     oplus_super_packer/ 目录，binpath 由工具按自身位置自动解析，无需我们传。
@@ -50,16 +51,19 @@ SUPER_PACKER_PY = config.SUPER_PACKER_PY
 
 # done 回传给页面的完整输出只留尾部：lpmake 日志可能很长，不能整段常驻内存
 MAX_OUTPUT_TEXT = 64 * 1024
+SUPER_PROGRESS_PREFIX = "@@SUPER@@"
 
 
 class SuperPackerWorker(QThread):
     """运行 oplus_super_packer.py 的本地子进程（不碰设备、不走 mtk server）。
 
     子进程输出按块读入、增量 UTF-8 解码后转成 line 信号；done 带上退出码、
-    尾部输出（最多 MAX_OUTPUT_TEXT 字符）和是否超时。
+    尾部输出（最多 MAX_OUTPUT_TEXT 字符）和是否超时。`@@SUPER@@` 进度行
+    解析成 progress 信号，不进入日志。
     """
 
     line = Signal(str)
+    progress = Signal(int, str)   # (percent, 文本)；percent=-1 表示不确定进度
     done = Signal(int, str, bool)   # (returncode, 完整输出, 是否超时)
 
     def __init__(self, args, cwd, timeout=7200, parent=None):
@@ -123,6 +127,25 @@ class SuperPackerWorker(QThread):
         def pump():
             nonlocal tail_size
             decoder = codecs.getincrementaldecoder("utf-8")("replace")
+            buf = ""
+
+            def handle_line(line):
+                nonlocal tail_size
+                if line.startswith(SUPER_PROGRESS_PREFIX):
+                    payload = line[len(SUPER_PROGRESS_PREFIX):].rstrip("\r\n")
+                    pct_s, _sep, text = payload.partition("\t")
+                    try:
+                        pct = int(pct_s)
+                    except ValueError:
+                        return
+                    self.progress.emit(pct, text.strip())
+                    return
+                tail.append(line)
+                tail_size += len(line)
+                while tail_size > MAX_OUTPUT_TEXT and len(tail) > 1:
+                    tail_size -= len(tail.popleft())
+                self.line.emit(ANSI_RE.sub("", line))
+
             try:
                 while True:
                     raw = self.proc.stdout.read(4096)
@@ -131,11 +154,16 @@ class SuperPackerWorker(QThread):
                     text = decoder.decode(raw)
                     if not text:
                         continue
-                    tail.append(text)
-                    tail_size += len(text)
-                    while tail_size > MAX_OUTPUT_TEXT and len(tail) > 1:
-                        tail_size -= len(tail.popleft())
-                    self.line.emit(ANSI_RE.sub("", text))
+                    buf += text
+                    while True:
+                        idx = buf.find("\n")
+                        if idx < 0:
+                            break
+                        line = buf[:idx + 1]
+                        buf = buf[idx + 1:]
+                        handle_line(line)
+                if buf:
+                    handle_line(buf)
             except Exception:
                 pass
             finally:
@@ -178,6 +206,7 @@ class SuperPage(QWidget):
         self._worker = None
         self._pack_cwd = None     # 合成子进程的工作目录（工具在 cwd 建 .temp）
         self._closing = False
+        self._local_task = False  # 是否已占用主窗口的本地任务锁
         self._super_img = ""      # 最近一次合成/检测到的可用 super.img
         self._allowed = ""        # 最近一次 set_enabled 收到的权限集（判断可写）
         self._busy = False        # 是否正在合成
@@ -520,29 +549,66 @@ class SuperPage(QWidget):
                        "确定开始？" % (pkg, out)):
             return
 
+        if not self.main.begin_local_task("正在合成 super.img…"):
+            notify_warning(self, "提示", "主窗口有任务在运行，请等待完成后再合成。")
+            return
+        self._local_task = True
         self.main.append_log("[super] %s %s\n"
                              % (config.PYTHON_EXE, " ".join(_q(a) for a in args)))
         self._set_busy(True)
-        self.lbl_status.setText("正在合成…（详见运行日志）")
-        # 不在固件包目录里建 .temp（只读包会失败，也会污染用户目录）；
-        # 用 data/ 下的临时目录，结束后连同 .temp 一起删。
-        config.ensure_dirs()
-        self._pack_cwd = tempfile.mkdtemp(prefix="mtksuper_", dir=config.WORK)
-        self._worker = SuperPackerWorker(args, cwd=self._pack_cwd)
-        self._worker.line.connect(self._on_line)
-        self._worker.done.connect(self._on_done)
-        self._worker.start()
+        self.lbl_status.setText("正在合成…")
+        try:
+            # 不在固件包目录里建 .temp（只读包会失败，也会污染用户目录）；
+            # 用 data/ 下的临时目录，结束后连同 .temp 一起删。
+            config.ensure_dirs()
+            self._pack_cwd = tempfile.mkdtemp(prefix="mtksuper_",
+                                              dir=config.WORK)
+            self._worker = SuperPackerWorker(args, cwd=self._pack_cwd)
+            self._worker.line.connect(self._on_line)
+            self._worker.progress.connect(self._on_progress)
+            self._worker.done.connect(self._on_done)
+            self._worker.start()
+        except Exception as exc:
+            self._cleanup_pack_cwd()
+            self._worker = None
+            self._set_busy(False)
+            self._end_local_task("合成启动失败")
+            notify_error(self, "合成启动失败", str(exc))
 
     def _on_line(self, text):
         self.main.append_log(text if text.endswith("\n") else text + "\n")
+
+    def _on_progress(self, pct, text):
+        if pct < 0:
+            self.main.set_progress_indeterminate(text or "正在写入 super.img…")
+            self.lbl_status.setText((text or "正在合成…") + "…")
+            return
+        if self.main.progress.maximum() == 0:
+            self.main.set_progress_determinate()
+        pct = max(0, min(100, int(pct)))
+        self.main.on_progress(pct)
+        if text:
+            self.main.lbl_op.setText(text)
+            self.lbl_status.setText("%s（%d%%）" % (text, pct))
+
+    def _end_local_task(self, label):
+        if self._local_task:
+            self._local_task = False
+            self.main.set_progress_determinate()
+            self.main.end_local_task(label)
 
     def _on_done(self, rc, _out, timed_out):
         self._cleanup_pack_cwd()
         self._set_busy(False)
         self._worker = None
+        self.main.set_progress_determinate()
         if self._closing:
+            self.main.on_progress(0)
+            self._end_local_task("已中止")
             return
         if rc == 0:
+            self.main.on_progress(100)
+            self._end_local_task("super.img 合成完成")
             self.lbl_status.setText("✓ super.img 合成完成：%s" % self._super_img)
             notify_success(self, "合成完成", "super.img 已生成：%s" % self._super_img)
             # 刷写按钮由 _set_busy(False)→_update_flash_btn() 统一决定：
@@ -551,6 +617,8 @@ class SuperPage(QWidget):
                 self.lbl_status.setText(
                     "合成流程结束，但未在预期位置找到 super.img：%s" % self._super_img)
         else:
+            self.main.on_progress(0)
+            self._end_local_task("合成超时" if timed_out else "合成失败")
             self.lbl_status.setText(
                 "合成失败（%s）。详见运行日志。" % ("超时" if timed_out else "退出码 %d" % rc))
             notify_error(self, "合成失败", "退出码 %d，详见运行日志。" % rc)
@@ -576,6 +644,7 @@ class SuperPage(QWidget):
         self._closing = True
         w = self._worker
         if w is None:
+            self._end_local_task("已中止")
             return True
         w.stop()
         if not w.wait(5000):
@@ -588,6 +657,9 @@ class SuperPage(QWidget):
         self._worker = None
         self._cleanup_pack_cwd()
         self._set_busy(False)
+        self.main.set_progress_determinate()
+        self.main.on_progress(0)
+        self._end_local_task("已中止")
         return True
 
     def _set_busy(self, busy):

@@ -131,3 +131,118 @@ def test_super_packer_worker_stop_kills_process(qapp, monkeypatch, tmp_path):
 
     assert dones and dones[0][0] != 0 and dones[0][2] is False
     assert any("已中止" in line for line in lines)
+
+
+def test_super_packer_worker_parses_progress_and_filters_marker(
+        qapp, monkeypatch, tmp_path):
+    w, lines, dones = _worker(
+        monkeypatch, tmp_path,
+        "print('@@SUPER@@10\\t展开 system', flush=True)\n"
+        "print('hello', flush=True)\n"
+        "print('@@SUPER@@-1\\t写入 sparse', flush=True)\n")
+    progress = []
+    w.progress.connect(lambda pct, text: progress.append((pct, text)))
+    w.run()
+    qapp.processEvents()
+
+    assert progress == [(10, "展开 system"), (-1, "写入 sparse")]
+    assert any("hello" in line for line in lines)
+    assert not any("@@SUPER@@" in line for line in lines)
+    assert "@@SUPER@@" not in dones[0][1]
+
+
+def test_super_packer_worker_progress_line_split_across_chunks(
+        qapp, monkeypatch, tmp_path):
+    w, lines, dones = _worker(
+        monkeypatch, tmp_path,
+        "import sys, time\n"
+        "sys.stdout.write('@@SUPER@@5'); sys.stdout.flush()\n"
+        "time.sleep(0.05)\n"
+        "sys.stdout.write('\\t半行\\n'); sys.stdout.flush()\n")
+    progress = []
+    w.progress.connect(lambda pct, text: progress.append((pct, text)))
+    w.run()
+    qapp.processEvents()
+
+    assert progress == [(5, "半行")]
+    assert dones and dones[0][0] == 0
+
+
+def test_super_page_progress_uses_global_bar(win):
+    page = win.tab_super
+    page._on_progress(25, "展开 system")
+    assert win.progress.value() == 25
+    assert win.lbl_op.text() == "展开 system"
+
+    page._on_progress(-1, "写入 sparse super.img")
+    assert win.progress.maximum() == 0
+    assert win.progress.minimum() == 0
+
+    page._on_progress(100, "完成")
+    assert win.progress.maximum() == 100
+    assert win.progress.value() == 100
+
+
+def test_start_pack_occupies_global_busy_and_releases(
+        win, monkeypatch, tmp_path):
+    from PySide6.QtCore import QObject, Signal
+
+    class FakeWorker(QObject):
+        line = Signal(str)
+        progress = Signal(int, str)
+        done = Signal(int, str, bool)
+
+        def __init__(self, args, cwd, **kwargs):
+            super().__init__()
+            self.args = args
+            self.cwd = cwd
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    pkg = tmp_path / "pkg"
+    (pkg / "META").mkdir(parents=True)
+    (pkg / "META" / "super_def.00000000.json").write_text("{}",
+                                                           encoding="utf-8")
+    fake_py = tmp_path / "oplus_super_packer.py"
+    fake_py.write_text("", encoding="utf-8")
+    pack_cwd = tmp_path / "packcwd"
+    pack_cwd.mkdir()
+
+    monkeypatch.setattr(super_page, "SUPER_PACKER_PY", str(fake_py))
+    monkeypatch.setattr(super_page, "SuperPackerWorker", FakeWorker)
+    monkeypatch.setattr(super_page, "confirm", lambda *a, **k: True)
+    monkeypatch.setattr(super_page, "notify_success", lambda *a, **k: None)
+    monkeypatch.setattr(super_page, "notify_warning", lambda *a, **k: None)
+    monkeypatch.setattr(super_page, "notify_error", lambda *a, **k: None)
+    monkeypatch.setattr(super_page.config, "ensure_dirs", lambda: None)
+    monkeypatch.setattr(super_page.tempfile, "mkdtemp",
+                        lambda **kw: str(pack_cwd))
+
+    page = win.tab_super
+    page.in_pkg.setText(str(pkg))
+    page._start_pack()
+
+    assert win.busy is True
+    assert page._local_task is True
+    assert win.progress.value() == 0
+
+    page._on_done(0, "", False)
+    assert win.busy is False
+    assert page._local_task is False
+
+
+def test_main_abort_stops_super_synthesis(win, monkeypatch):
+    page = win.tab_super
+    called = []
+    monkeypatch.setattr(page, "is_busy", lambda: True)
+    monkeypatch.setattr(page, "_abort", lambda: called.append(True))
+    win.busy = True
+    win._cur_kind = None
+    win.abort()
+
+    assert called == [True]
+    assert win.busy is True

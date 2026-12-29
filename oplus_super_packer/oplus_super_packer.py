@@ -8,6 +8,7 @@ import argparse
 import subprocess
 import tempfile
 import struct
+import threading
 
 import colorama
 colorama.init(autoreset=True)
@@ -21,6 +22,9 @@ colorama.init(autoreset=True)
 #   output, and write super.img atomically.
 VERSION_STRING = 'v1.0.1'
 DEBUG_ENABLED = False
+
+PROGRESS_PREFIX = '@@SUPER@@'
+_STDOUT_LOCK = threading.Lock()
 
 # super.img 的布局：4096 字节保留区 + 主/备 geometry 各 4096 字节，
 # 主 metadata 从 12288 开始。官方的 super_meta.raw 是“geometry + metadata”，
@@ -64,13 +68,21 @@ def msg_error(msg: str, rtn=False) -> str:
         return ''
 
 
+def emit_progress(percent: int, text: str = '') -> None:
+    """向 GUI 上报进度；percent=-1 表示不确定进度。"""
+    text = ' '.join(str(text).split())
+    with _STDOUT_LOCK:
+        print(f'{PROGRESS_PREFIX}{int(percent)}\t{text}', flush=True)
+
+
 def align_up(n: int, align_size: int = 4096) -> int:
     if align_size <= 0:
         raise ValueError(f'align_size must be positive, got {align_size}')
     return ((n + align_size - 1) // align_size) * align_size
 
 
-def exe_cmd(cmd: list[str]) -> None:
+def exe_cmd(cmd: list[str], progress_path=None, progress_total=0,
+            progress_cb=None) -> None:
     try:
         msg_info(f'EXEC CMD: {shlex.join(cmd)}')
         # 实时转发子进程输出：lpmake 在大镜像上耗时很长，不能等结束才显示。
@@ -82,9 +94,35 @@ def exe_cmd(cmd: list[str]) -> None:
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, errors='replace', bufsize=1,
             creationflags=creationflags)
-        for line in proc.stdout:
-            print(line, end='', flush=True)
-        rc = proc.wait()
+        stop = threading.Event()
+        poller = None
+        if progress_path and progress_total and progress_cb:
+            def poll():
+                last = -1
+                while not stop.wait(0.25):
+                    try:
+                        done = os.path.getsize(progress_path)
+                    except OSError:
+                        done = 0
+                    done = min(done, progress_total)
+                    if done == last:
+                        continue
+                    last = done
+                    try:
+                        progress_cb(done, progress_total)
+                    except Exception:
+                        pass
+            poller = threading.Thread(target=poll, daemon=True)
+            poller.start()
+        try:
+            for line in proc.stdout:
+                with _STDOUT_LOCK:
+                    print(line, end='', flush=True)
+            rc = proc.wait()
+        finally:
+            stop.set()
+            if poller is not None:
+                poller.join(timeout=1)
         if rc != 0:
             msg_error(f'EXEC failed (rc={rc})')
             sys.exit(-1)
@@ -97,6 +135,22 @@ def is_sparse_image(part_path: str) -> bool:
     with open(part_path, 'rb') as f:
         magic = f.read(4)
     return magic == b'\x3A\xFF\x26\xED'
+
+
+def sparse_expanded_size(path: str) -> int:
+    """返回 sparse 镜像展开后的字节数；无效镜像返回 0。"""
+    try:
+        with open(path, 'rb') as f:
+            header = f.read(28)
+        if len(header) < 28:
+            return 0
+        magic, _major, _minor, _fh, _ch, blk_sz, total_blks, _tc, _ck = (
+            struct.unpack('<IHHHHIIII', header))
+        if magic != 0xED26FF3A:
+            return 0
+        return total_blks * blk_sz
+    except (OSError, struct.error):
+        return 0
 
 
 def read_sparse_range(path: str, offset: int, length: int) -> bytes:
@@ -174,14 +228,18 @@ def read_sparse_range(path: str, offset: int, length: int) -> bytes:
     return bytes(out)
 
 
-def prepare_raw_image(src_path: str, temp_dir: str, label: str) -> str:
+def prepare_raw_image(src_path: str, temp_dir: str, label: str,
+                      progress_cb=None) -> str:
     """返回可直接交给 lpmake 的 raw 路径；sparse 镜像先展开到 temp_dir。"""
     if not os.path.exists(src_path):
         msg_error(f'Partition image not found {bright_text(src_path)}')
         sys.exit(-1)
     if is_sparse_image(src_path):
         raw_path = os.path.join(temp_dir, f'raw_{label}')
-        exe_cmd(['simg2img', src_path, raw_path])
+        total = sparse_expanded_size(src_path)
+        exe_cmd(['simg2img', src_path, raw_path],
+                progress_path=raw_path if total else None,
+                progress_total=total, progress_cb=progress_cb)
         return raw_path
     return src_path
 
@@ -325,6 +383,8 @@ def super_packer(args: argparse.Namespace) -> None:
             sd = json.load(f)
         msg_info(f'Pack mode: {pack_mode}  use {super_def_path}')
 
+    emit_progress(0, '准备合成 super.img')
+
     # =====================================================================
     # ========================== lpmake command ===========================
     # =====================================================================
@@ -426,12 +486,25 @@ def super_packer(args: argparse.Namespace) -> None:
                 seen.add(partition['name'])
         partitions = ordered
 
+    image_steps = sum(1 for p in partitions if not is_placeholder(p))
+    step_index = 0
     for partition in partitions:
         part_name = partition['name']
         group_name = partition['group_name']
         if is_placeholder(partition):
             add_partition(part_name, group_name, 0)
             continue
+
+        step_index += 1
+        base_pct = 40.0 * (step_index - 1) / max(1, image_steps)
+        span_pct = 40.0 / max(1, image_steps)
+        emit_progress(int(base_pct), f'展开 {part_name}')
+
+        def on_convert(done, total, _name=part_name, _base=base_pct,
+                       _span=span_pct):
+            frac = (done / total) if total else 1.0
+            emit_progress(min(39, int(_base + frac * _span)),
+                          f'展开 {_name}')
 
         part_size = partition.get('size', 0)
         if pack_mode == 0:
@@ -455,7 +528,10 @@ def super_packer(args: argparse.Namespace) -> None:
             msg_info(f'Using {arg_company} for {part_name}')
 
         source = override if override is not None else part_path
-        raw_image_path = prepare_raw_image(source, temp_dir, part_name)
+        raw_image_path = prepare_raw_image(
+            source, temp_dir, part_name, progress_cb=on_convert)
+        emit_progress(min(39, int(base_pct + span_pct)),
+                      f'展开 {part_name}')
 
         real_size = os.path.getsize(raw_image_path)
         align_size = align_up(real_size, block_size)
@@ -492,7 +568,19 @@ def super_packer(args: argparse.Namespace) -> None:
     msg_warn(shlex.join(lpmake_cmd))
 
     try:
-        exe_cmd(lpmake_cmd)
+        if arg_sparse:
+            emit_progress(-1, '写入 sparse super.img')
+            exe_cmd(lpmake_cmd)
+        else:
+            emit_progress(40, '写入 super.img')
+            output_total = int(device_size)
+
+            def on_lpmake(done, total):
+                pct = 40 + (int(done * 60 / total) if total else 0)
+                emit_progress(min(99, pct), '写入 super.img')
+
+            exe_cmd(lpmake_cmd, progress_path=tmp_output,
+                    progress_total=output_total, progress_cb=on_lpmake)
 
         # ========================== verify handling =======================
         print()
@@ -522,6 +610,8 @@ def super_packer(args: argparse.Namespace) -> None:
             except OSError:
                 pass
         raise
+
+    emit_progress(100, '完成')
 
     # END
     msg_info('Super packing completed!')
