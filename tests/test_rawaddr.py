@@ -42,12 +42,14 @@ def test_hex_invalid_raises(value):
 # ---------------- prepare: 读取(ro) ----------------
 
 def test_prepare_read_user_builds_ro_command():
-    r = rawaddr.prepare("USER", "0x1000", "0x2000", "/tmp/out.bin")
+    out = "/tmp/out.bin"
+    r = rawaddr.prepare("USER", "0x1000", "0x2000", out)
     assert r["unit"] == "USER"
     assert r["parttype"] is None              # USER 区不传 --parttype
     assert r["start"] == 0x1000
     assert r["size"] == 0x2000
-    assert r["args"] == ["ro", "0x1000", "0x2000", "/tmp/out.bin"]
+    # prepare() 会把文件名转成绝对路径，期望值需按当前平台计算
+    assert r["args"] == ["ro", "0x1000", "0x2000", os.path.abspath(out)]
 
 
 def test_prepare_read_boot1_adds_parttype():
