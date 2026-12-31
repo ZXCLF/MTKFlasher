@@ -102,7 +102,10 @@ if USE_IO:
 
     class FileMTFile(MTIOBase):
         def __init__(self, path, mode):
-            self.f = open(path, mode + 'b')
+            # 调用方可能已传入二进制模式（如 dumper 传 "rb"），不能重复拼接 'b'。
+            if 'b' not in mode:
+                mode += 'b'
+            self.f = open(path, mode)
             self.lock = Lock()
 
         def read(self, off: int, size: int) -> bytes:
